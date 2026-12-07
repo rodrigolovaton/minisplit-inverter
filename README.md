@@ -1,4 +1,4 @@
-# Simulador Mini Split Inverter — Escuela de Refrigeración del Perú (v1.5)
+# Simulador Mini Split Inverter — Escuela de Refrigeración del Perú (v1.6)
 
 > En pantalla no se muestra número de versión ni créditos personales: solo la marca ERP.
 
@@ -8,7 +8,37 @@
 - Pruebas: `.venv\Scripts\python.exe pruebas\test_modelo.py` y `pruebas\captura.py R410A|R32`.
 - En el repositorio **no** se suben `.venv\`, `build\`, `dist\` ni `__pycache__\` (ver `.gitignore`).
 
-## Ajustes de interfaz posteriores a la v1.5 (solo visuales, sin cambios de física)
+## Instalar en un aula
+1. Descargar **`Instalar_Simulador_MiniSplit_ERP.exe`** de la página *Releases* del repositorio:
+   https://github.com/rodrigolovaton/minisplit-inverter/releases/latest
+2. Ejecutarlo en cada PC del aula. **No pide permisos de administrador**: se instala en la carpeta del
+   usuario de Windows y crea un acceso directo en el escritorio y en el menú Inicio.
+   Si el aula tiene varias cuentas de Windows, se instala una vez por cuenta.
+3. Listo. Cada vez que se abre, el simulador revisa si hay una versión nueva y pregunta
+   *"¿Deseas actualizar ahora?"*. Si se acepta, se descarga, se instala y se vuelve a abrir solo.
+   Sin internet no muestra nada y funciona normal.
+   Para desactivar el aviso en una PC: variable de entorno `ERP_ACTUALIZAR=0`.
+
+## Publicar una versión (para que llegue a las aulas)
+1. Hacer y probar los cambios (`pruebas	est_modelo.py` → `TODO OK`, y las capturas).
+2. Subir el número en **`version.py`** (ej.: `1.6.0` → `1.6.1` para correcciones, `1.7.0` para novedades).
+3. Commit, crear la etiqueta igual a la versión con una `v` delante y subir ambos:
+   ```
+   git commit -am "Versión 1.6.1: ..."
+   git tag v1.6.1
+   git push origin main --tags
+   ```
+4. GitHub Actions (`.github/workflows/publicar.yml`) compila en Windows con Python 3.12, corre las pruebas,
+   arma el instalador y lo publica en *Releases* junto con `version.json`. Tarda unos 10 minutos;
+   se ve en la pestaña *Actions* del repositorio. Si la etiqueta no coincide con `version.py`, se detiene.
+5. Las PCs de aula ven el aviso la próxima vez que abran el simulador.
+
+Los commits sin etiqueta **no** llegan a las aulas: solo se publica lo que se etiqueta.
+Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 instalado arma también el instalador).
+
+## Novedades de la v1.6
+- **Instalador para aulas y actualización automática** (`version.py`, `actualizador.py`, `construir.py`,
+  `instalador.iss`, `.github/workflows/publicar.yml`). El ejecutable ahora se llama `Simulador_MiniSplit_ERP`.
 - **Carcasas redondeadas** con sombreado suave (unidad exterior e interior), bisel del ventilador,
   asa lateral, zócalo, patas de apoyo y panel frontal con display en la unidad interior.
 - **Etiquetas 3D sin superponerse**: las lecturas de descarga, EEV y líquido salen a la derecha de la
@@ -16,6 +46,7 @@
 - **Panel izquierdo con desplazamiento** y campos con altura mínima: ya no se aplastan en pantallas bajas
   o con escala de Windows al 125 %.
 - `pruebas/captura.py` ajusta la ventana al tamaño de la pantalla (antes dejaba una franja blanca).
+- Ajustes solo visuales: sin cambios de física (nada que replicar en el PMV web).
 
 ## Novedades de la v1.5
 - **Selector de refrigerante R-410A / R-32** (recuadro "REFRIGERANTE", arriba a la izquierda).

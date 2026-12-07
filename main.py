@@ -1,10 +1,14 @@
 """
 Mini Split Inverter - Simulador didáctico y técnico · Escuela de Refrigeración del Perú
-(versión interna 1.5; en pantalla no se muestra número de versión)
+(versión interna 1.6, definida en version.py; en pantalla no se muestra número de versión)
 Ciclo 3D, controles inverter, mediciones y tendencias.
 Refrigerante seleccionable: R-410A o R-32 (ver refrigerantes.py).
 Las propiedades se calculan con CoolProp cuando está instalado.
 El modo de respaldo es aproximado y se identifica en la interfaz.
+
+Cambios v1.6:
+- Carcasas redondeadas con sombreado, etiquetas 3D sin superponerse, panel de mandos con desplazamiento.
+- Instalador para aulas y aviso de actualización automática desde GitHub Releases (actualizador.py).
 
 Cambios v1.5:
 - Selector de refrigerante R-410A / R-32. Cada opción representa un equipo diseñado para ese gas
@@ -54,6 +58,7 @@ import pyqtgraph.opengl as gl
 from pyqtgraph.opengl import shaders as glsh
 import numpy as np
 
+from actualizador import Actualizador
 from equipos import EQUIPOS, details_html
 from refrigerantes import REFRIGERANTES, DEFAULT_REF, info as ref_info, psat_fallback
 
@@ -999,6 +1004,9 @@ class MainWindow(QMainWindow):
         # Animación 3D fluida (~33 fps), independiente del paso de simulación.
         self.anim = QTimer(); self.anim.timeout.connect(lambda: self.view.tick(ANIM_MS/1000)); self.anim.start(ANIM_MS)
         self.update_sim()
+        # Aviso de actualización (solo en el .exe instalado; sin internet no muestra nada).
+        self.actualizador = Actualizador(self)
+        QTimer.singleShot(3000, self.actualizador.revisar)
 
     # ---- refrigerante ----
     def _refrigerant_box(self):

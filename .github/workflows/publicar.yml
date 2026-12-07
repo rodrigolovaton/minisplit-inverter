@@ -1,0 +1,55 @@
+# Publica una versión para las aulas cuando se sube una etiqueta  v<versión>  (ej.: v1.6.0).
+# Compila en Windows con Python 3.12, corre las pruebas, arma el instalador y lo sube a Releases.
+# Las PCs con el simulador instalado lo detectan solas al abrir y ofrecen actualizar.
+name: Publicar versión
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Comprobar que la etiqueta coincide con version.py
+        shell: python
+        run: |
+          import os, sys
+          sys.path.insert(0, ".")
+          from version import VERSION
+          etiqueta = os.environ["GITHUB_REF_NAME"]
+          if etiqueta != f"v{VERSION}":
+              sys.exit(f"La etiqueta {etiqueta} no coincide con version.py (v{VERSION}). Corrige uno de los dos.")
+          print("Versión", VERSION)
+
+      - name: Pruebas del modelo
+        run: python pruebas/test_modelo.py
+
+      - name: Instalar Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Compilar ejecutable e instalador
+        run: python construir.py --instalador
+
+      - name: Publicar en Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Simulador Mini Split ERP ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/Instalar_Simulador_MiniSplit_ERP.exe
+            dist/version.json

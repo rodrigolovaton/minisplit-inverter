@@ -7,7 +7,8 @@ Lo usan alumnos y docentes en PCs de aula Windows 10/11 (4 GB RAM, gráficos int
 ## Reglas del proyecto
 - Responder y comentar el código **en español** (textos de pantalla en español de Perú).
 - **Solo marca ERP. Sin créditos personales** en pantalla, "Acerca de", EXE ni código.
-- No mostrar número de versión en pantalla (la versión va solo en el README y el docstring de `main.py`).
+- No mostrar número de versión en pantalla. La versión vive en `version.py` (y se anota en el README y el
+  docstring de `main.py`); el aviso de actualización dice solo "Hay una nueva versión".
 - Colores del circuito (estándar ERP): rojo descarga, amarillo líquido, celeste baja presión.
   Identidad: azul `#103c6b`, celeste `#2190d0`, blanco.
 - Los valores son **didácticos**: no presentarlos como datos de servicio de un fabricante.
@@ -24,10 +25,13 @@ Lo usan alumnos y docentes en PCs de aula Windows 10/11 (4 GB RAM, gráficos int
   Cada gas representa un equipo de fábrica de la misma capacidad, no un cambio de gas.
 - `equipos.py` — fichas HTML en vivo del panel "☰ Equipos" (`EQUIPOS`, `details_html`).
 - `logo_erp.png` / `logo_erp.ico` — logo del encabezado e ícono (se cargan con `resource_path`).
+- `version.py` (versión y repo de Releases), `actualizador.py` (aviso y descarga de actualizaciones,
+  solo en el .exe), `construir.py` (PyInstaller + Inno Setup), `instalador.iss`,
+  `.github/workflows/publicar.yml` (al subir la etiqueta `v<versión>` publica el instalador en Releases).
 - `pruebas/test_modelo.py` — valores de referencia del modelo y generación de todas las fichas.
 - `pruebas/captura.py` — abre la app y guarda una captura en `pruebas/capturas/` (ignorada por git).
 - `instalar_y_ejecutar.bat` (primera vez / cambios en requirements), `ejecutar.bat` (uso diario),
-  `crear_exe_windows.bat` (PyInstaller, salida en `dist\`).
+  `crear_exe_windows.bat` (llama a `construir.py`, salida en `dist\`).
 
 ## Cómo verificar cada cambio
 1. `.venv\Scripts\python.exe pruebas\test_modelo.py` → debe terminar en `TODO OK`.
@@ -35,7 +39,9 @@ Lo usan alumnos y docentes en PCs de aula Windows 10/11 (4 GB RAM, gráficos int
 2. Si se tocó la interfaz o la escena 3D: `.venv\Scripts\python.exe pruebas\captura.py R410A`
    (y `R32`), luego **mirar la imagen** generada antes de dar el cambio por terminado.
 3. Si se agregó un archivo de datos o imagen que la app carga, agregarlo con `--add-data` en
-   `crear_exe_windows.bat` y cargarlo con `resource_path()`.
+   `construir.py` y cargarlo con `resource_path()`.
+4. Para que un cambio llegue a las aulas: subir `version.py`, commit, etiqueta `v<versión>` y push
+   (ver README, "Publicar una versión"). Commit sin etiqueta no se publica.
 
 ## Referencia (Tint 27 °C, Text 35 °C, 60 Hz, ventiladores 70 %, EEV 55 %, CoolProp)
 | | R-410A | R-32 |

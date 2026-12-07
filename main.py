@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 )
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
+from pyqtgraph.opengl import shaders as glsh
 import numpy as np
 
 from equipos import EQUIPOS, details_html
@@ -236,19 +237,90 @@ def box_mesh():
     return gl.MeshData(vertexes=v, faces=f)
 
 
-def panel_with_hole(x0, x1, z0, z1, y, cx, cz, r, cell=0.05):
-    """Panel vertical (plano XZ) con una abertura circular para el ventilador."""
-    xs = np.arange(x0, x1 + 1e-9, cell); zs = np.arange(z0, z1 + 1e-9, cell)
+def _band_coords(h, r, cell, k=6):
+    """Coordenadas de malla de -h a h: finas en las franjas curvas (radio r) y regulares al centro."""
+    inner = h - r
+    mid = np.linspace(-inner, inner, max(2, int(round(2*inner/cell)) + 1))
+    return np.unique(np.round(np.concatenate([np.linspace(-h, -inner, k), mid, np.linspace(inner, h, k)]), 6))
+
+
+def rounded_box(center, size, r, faces=("+x", "-x", "+y", "-y", "+z", "-z"), hole=None, cell=0.05):
+    """Caja con aristas redondeadas (radio r), solo con las caras pedidas.
+    hole = (cx, cz, R): abertura circular en la cara -y (frente con ventilador), en coordenadas del mundo.
+    Las normales se calculan exactas para que la luz se vea suave en las curvas."""
+    c = np.array(center, float); h = np.array(size, float)/2; r = min(r, h.min()*0.95)
+    inner = h - r
+    verts, norms, tris = [], [], []
+    for f in faces:
+        a = "xyz".index(f[1]); s = 1.0 if f[0] == "+" else -1.0
+        b, d = [i for i in range(3) if i != a]
+        ub, ud = _band_coords(h[b], r, cell), _band_coords(h[d], r, cell)
+        P = np.zeros((len(ub), len(ud), 3)); P[..., a] = s*h[a]
+        P[..., b] = ub[:, None]; P[..., d] = ud[None, :]
+        Q = np.clip(P, -inner, inner); N = P - Q
+        N /= np.linalg.norm(N, axis=2, keepdims=True)
+        W = c + Q + r*N
+        base = sum(len(v) for v in verts)
+        verts.append(W.reshape(-1, 3)); norms.append(N.reshape(-1, 3))
+        nd = len(ud)
+        for i in range(len(ub)-1):
+            for j in range(nd-1):
+                if hole is not None and f == "-y":
+                    m = (W[i, j] + W[i+1, j+1])/2
+                    if (m[0]-hole[0])**2 + (m[2]-hole[1])**2 < hole[2]**2:
+                        continue
+                k0 = base + i*nd + j
+                tris += [[k0, k0+nd, k0+nd+1], [k0, k0+nd+1, k0+1]]
+    md = gl.MeshData(vertexes=np.concatenate(verts), faces=np.array(tris))
+    md._vertexNormals = np.concatenate(norms).astype(np.float32)   # normales exactas (evita el cálculo lento)
+    return md
+
+
+def ring_mesh(cx, y, cz, r0, r1, n=64):
+    """Anillo plano (bisel de la abertura del ventilador) en el plano XZ."""
     verts, faces = [], []
-    for i in range(len(xs)-1):
-        for j in range(len(zs)-1):
-            mx, mz = (xs[i]+xs[i+1])/2, (zs[j]+zs[j+1])/2
-            if (mx-cx)**2 + (mz-cz)**2 < r*r:
-                continue
-            k = len(verts)
-            verts += [(xs[i], y, zs[j]), (xs[i+1], y, zs[j]), (xs[i+1], y, zs[j+1]), (xs[i], y, zs[j+1])]
-            faces += [[k, k+1, k+2], [k, k+2, k+3]]
-    return gl.MeshData(vertexes=np.array(verts), faces=np.array(faces))
+    for k in range(n):
+        t = 2*math.pi*k/n
+        verts += [(cx + r0*math.cos(t), y, cz + r0*math.sin(t)), (cx + r1*math.cos(t), y, cz + r1*math.sin(t))]
+        a, b = 2*k, 2*((k+1) % n)
+        faces += [[a, a+1, b+1], [a, b+1, b]]
+    md = gl.MeshData(vertexes=np.array(verts), faces=np.array(faces))
+    md._vertexNormals = np.tile([0.0, -1.0, 0.0], (len(verts), 1)).astype(np.float32)
+    return md
+
+
+# Sombreado suave para las carcasas: luz ambiente alta + luz difusa desde arriba a la izquierda,
+# de ambas caras (las carcasas pueden verse desde dentro en modo Rayos X).
+CASE_SHADER = glsh.ShaderProgram("erp_carcasa", [
+    glsh.VertexShader("""
+        uniform mat4 u_mvp;
+        uniform mat3 u_normal;
+        attribute vec4 a_position;
+        attribute vec3 a_normal;
+        attribute vec4 a_color;
+        varying vec4 v_color;
+        varying vec3 v_normal;
+        void main() {
+            v_normal = normalize(u_normal * a_normal);
+            v_color = a_color;
+            gl_Position = u_mvp * a_position;
+        }
+    """),
+    glsh.FragmentShader("""
+        #ifdef GL_ES
+        precision mediump float;
+        #endif
+        varying vec4 v_color;
+        varying vec3 v_normal;
+        void main() {
+            vec3 n = normalize(v_normal);
+            float d1 = abs(dot(n, normalize(vec3(-0.45, 0.75, 0.50))));
+            float d2 = abs(dot(n, normalize(vec3(0.60, -0.20, 0.75))));
+            float l = 0.50 + 0.38*d1 + 0.14*d2;
+            gl_FragColor = vec4(min(v_color.rgb*l, vec3(1.0)), v_color.a);
+        }
+    """),
+])
 
 
 def blades_mesh(n=4, r_in=0.10, r_out=0.52, width=0.30):
@@ -322,6 +394,34 @@ SECTIONS = [  # (nombre, puntos, color inicio, color fin) en el sentido del fluj
                  (1.42, -1.30, 1.10), (1.42, -1.62, 1.10), (1.42, -1.62, 0.72)], C_SUC, C_SUC),
 ]
 
+# Posición de las etiquetas 3D (esquina inferior izquierda del texto)
+LBL = {
+    "interior":  (-1.6, 0.95, 3.15),
+    "exterior":  (-1.7, -2.3, 1.92),
+    "pared":     (-2.9, 0.05, 3.7),
+    "compresor": (0.75, -2.45, -0.05),
+    "descarga":  (2.35, -2.30, 1.30),
+    "eev":       (2.35, -2.30, 0.92),
+    "liquido":   (2.35, -2.30, 0.52),
+    "succion":   (2.05, -0.45, 1.75),
+    "mezcla":    (2.05, -0.35, 2.25),
+    "ambiente":  (-3.3, 1.3, 1.35),
+    "aire_ext":  (-2.6, -3.6, 0.6),
+}
+# Posiciones distintas en algunas cámaras (desde adentro el eje x se ve invertido; desde arriba no hay altura)
+LBL_VISTA = {
+    "Interior": {"interior": (1.5, 0.95, 3.22), "ambiente": (1.2, 1.4, 1.70)},
+    "Superior": {"descarga": (2.35, -1.45, 1.30), "eev": (2.35, -1.95, 0.92), "liquido": (2.35, -2.45, 0.52),
+                 "exterior": (-1.7, -2.75, 1.50), "compresor": (0.9, -3.05, 0.0),
+                 "ambiente": (-3.3, 1.9, 1.35), "succion": (2.05, -0.75, 1.75), "mezcla": (2.05, -0.20, 2.25)},
+}
+# Línea guía: etiqueta -> punto que mide (dentro de la unidad exterior)
+LEADERS = {
+    "descarga": (1.10, -1.85, 1.25),
+    "eev":      (EEV_C[0], EEV_C[1], EEV_C[2]),
+    "liquido":  (0.75, -1.42, 0.40),
+}
+
 VIEWS = {
     "General": dict(center=(0.1, -0.6, 1.4), distance=10.5, elevation=20, azimuth=-62),
     "Exterior": dict(center=(0.1, -1.8, 0.8), distance=6.5, elevation=20, azimuth=-105),
@@ -354,19 +454,23 @@ class MiniSplit3D(gl.GLViewWidget):
         self.wall = self._box((0, 0.05, 1.8), (6, 0.20, 3.6), (0.55, 0.60, 0.66, 0.16), depth=15)        # pared (se dibuja tras las carcasas)
 
         # Unidad exterior: base, carcasa, divisor, compresor, EEV, ventilador, rejilla, serpentín
-        self._box((0, -1.8, 0.04), (3.5, 1.1, 0.08), (0.15, 0.18, 0.20, 1), edges=False, opaque=True)
-        shell = (0.90, 0.91, 0.88)
-        self._panel(self._box((0, -1.8, 1.52), (3.4, 1.0, 0.03), shell + (1,), depth=10), shell, "solid")      # techo
-        self._panel(self._box((1.70, -1.8, 0.80), (0.03, 1.0, 1.44), shell + (1,), depth=10), shell, "solid")  # lateral der.
-        self._panel(self._box((0.98, -2.30, 0.80), (1.44, 0.03, 1.44), shell + (1,), depth=10), shell, "solid")  # frente compresor
-        front = gl.GLMeshItem(meshdata=panel_with_hole(-1.70, 0.26, 0.08, 1.52, -2.30, FAN_C[0], FAN_C[2], 0.60),
-                              smooth=False, drawEdges=False, color=shell + (1,), glOptions="translucent")
-        front.setDepthValue(10); self.addItem(front); self._panel(front, shell, "solid")                     # frente ventilador
+        # Patas de apoyo (rieles) en lugar de una losa plana
+        for fx in (-1.25, 1.25):
+            self._box((fx, -1.8, 0.04), (0.20, 1.12, 0.08), (0.16, 0.18, 0.20, 1), edges=False, opaque=True)
+        # Carcasa con aristas redondeadas: techo, lateral derecho, fondo y frente con abertura del ventilador;
+        # el lateral izquierdo y la parte trasera son rejillas del serpentín (más transparentes).
+        body_c, body_s = (0, -1.8, 0.80), (3.4, 1.0, 1.44)
+        shell = (0.90, 0.91, 0.89)
+        self._shell(rounded_box(body_c, body_s, 0.09, faces=("+z", "+x", "-z", "-y"),
+                                hole=(FAN_C[0], FAN_C[2], 0.60)), shell, "solid")
         guard = (0.55, 0.62, 0.60)
-        self._panel(self._box((-1.70, -1.8, 0.80), (0.03, 1.0, 1.44), guard + (1,), depth=10), guard, "guard")  # rejilla izq.
-        self._panel(self._box((0, -1.30, 0.80), (3.4, 0.03, 1.44), guard + (1,), depth=10), guard, "guard")     # rejilla trasera
-        self._box((0.58, -1.8, 0.80), (0.03, 0.98, 1.40), (0.7, 0.75, 0.8, 0.18), depth=9)                     # divisor
-        self._line(circle(FAN_C[0], -2.32, FAN_C[2], 0.60), (0.25, 0.28, 0.30, 1), 3)                           # borde abertura
+        self._shell(rounded_box(body_c, body_s, 0.09, faces=("-x", "+y")), guard, "guard")
+        bezel = (0.24, 0.27, 0.29)
+        self._shell(ring_mesh(FAN_C[0], -2.312, FAN_C[2], 0.56, 0.68), bezel, "solid", depth=11)       # bisel del ventilador
+        self._shell(rounded_box((1.715, -1.95, 1.08), (0.03, 0.34, 0.11), 0.014), bezel, "solid", depth=11)  # asa lateral
+        self._shell(rounded_box((0.98, -2.312, 0.20), (1.20, 0.012, 0.05), 0.005), (0.72, 0.74, 0.74),
+                    "solid", depth=11)                                                                    # zócalo frontal
+        self._box((0.58, -1.8, 0.80), (0.03, 0.86, 1.26), (0.7, 0.75, 0.8, 0.18), edges=False, depth=9)  # divisor (dentro del radio de las aristas)
         # Tarjeta inverter con disipador y componentes
         self._box((1.12, -2.16, 1.28), (0.50, 0.03, 0.34), (0.08, 0.42, 0.24, 1), opaque=True, edges=False)
         self._box((0.98, -2.12, 1.30), (0.16, 0.08, 0.16), (0.70, 0.72, 0.75, 1), opaque=True)                 # disipador
@@ -401,14 +505,14 @@ class MiniSplit3D(gl.GLViewWidget):
 
         # Unidad interior: carcasa, frente, deflector, ventilador tangencial, aletas
         white = (0.95, 0.96, 0.97)
-        self._panel(self._box((0, 0.47, 2.60), (3.0, 0.55, 0.85), white + (1,), depth=10), white, "solid")
-        self._panel(self._box((0, 0.76, 2.72), (3.0, 0.02, 0.55), (0.98, 0.99, 1.0, 1), depth=11), (0.98, 0.99, 1.0), "solid")
-        self._box((0.85, 0.775, 2.80), (0.45, 0.01, 0.16), (0.05, 0.08, 0.12, 0.95), edges=False, depth=12)  # display
+        self._shell(rounded_box((0, 0.47, 2.60), (3.0, 0.55, 0.85), 0.14), white, "solid")
+        self._shell(rounded_box((0, 0.752, 2.73), (2.84, 0.02, 0.56), 0.009), (0.99, 0.99, 1.0), "solid", depth=11)  # panel frontal
+        self._shell(rounded_box((0.80, 0.765, 2.80), (0.40, 0.01, 0.15), 0.004), (0.10, 0.17, 0.24), "solid", depth=12)  # display
         self.louver = self._box(LOUVER, (2.6, 0.22, 0.03), (0.85, 0.9, 0.95, 0.9), rot=(-30, 1, 0, 0))
         self._cylinder((-1.3, 0.62, 2.33), 0.10, 2.6, (0.35, 0.42, 0.48, 1), axis="x")
         for x in np.linspace(-1.25, 1.25, 26):
             self._line([(x, 0.37, 2.25), (x, 0.37, 2.95)], (0.6, 0.8, 0.95, 0.30), 1)
-        self.display = self._label("24.0 °C", (0.66, 0.80, 2.76), size=11, color=(120, 230, 255, 255))
+        self.display = self._label("24.0 °C", (1.02, 0.80, 2.75), size=11, color=(120, 230, 255, 255))  # sobre el display
 
         # Tuberías y serpentines
         self.loop = []
@@ -433,19 +537,25 @@ class MiniSplit3D(gl.GLViewWidget):
         self.air_seed = rng.random((self.N_AIR, 3))
 
         # Etiquetas
-        self._label("UNIDAD INTERIOR · EVAPORADOR", (-1.5, 0.95, 3.35), size=10, color=(140, 220, 255, 255))
-        self.lbl_cond = self._label("UNIDAD EXTERIOR · CONDENSADOR", (-1.7, -2.3, 1.85), size=10, color=(140, 255, 180, 255))
-        self._label("PARED", (-2.9, 0.05, 3.7), size=8, color=(170, 180, 190, 255))
-        self.lbl_comp = self._label("COMPRESOR", (0.75, -2.35, 0.00), size=9, color=(255, 255, 255, 255))
-        self.lbl_eev = self._label("EEV", (0.70, -1.45, 0.92), size=9, color=(255, 225, 90, 255))
-        self.lbl_dis = self._label("", (0.65, -1.9, 1.62), size=8, color=(255, 110, 95, 255))
-        self.lbl_liq = self._label("", (-1.6, -2.4, 0.00), size=8, color=(255, 225, 80, 255))
-        self.lbl_suc = self._label("", (1.95, -0.45, 1.60), size=8, color=(90, 185, 255, 255))
-        self.lbl_cold = self._label("", (1.95, -0.35, 2.15), size=8, color=(170, 230, 255, 255))
-        self.lbl_in = self._label("", (-1.5, 1.3, 1.35), size=9, color=(160, 230, 255, 255))
-        self.lbl_out = self._label("", (-2.6, -3.6, 0.3), size=9, color=(255, 180, 130, 255))
+        # Las lecturas de la unidad exterior van fuera de la carcasa, a la derecha, con una línea guía
+        # hacia el punto que miden (así no se pisan con el equipo ni entre ellas).
+        L = self.lbl_items = {}
+        L["interior"] = self._label("UNIDAD INTERIOR · EVAPORADOR", LBL["interior"], size=10, color=(140, 220, 255, 255))
+        L["exterior"] = self.lbl_cond = self._label("UNIDAD EXTERIOR · CONDENSADOR", LBL["exterior"], size=10,
+                                                    color=(140, 255, 180, 255))
+        L["pared"] = self._label("PARED", LBL["pared"], size=8, color=(170, 180, 190, 255))
+        L["compresor"] = self.lbl_comp = self._label("COMPRESOR", LBL["compresor"], size=9, color=(255, 255, 255, 255))
+        L["eev"] = self.lbl_eev = self._label("EEV", LBL["eev"], size=9, color=(255, 225, 90, 255))
+        L["descarga"] = self.lbl_dis = self._label("", LBL["descarga"], size=8, color=(255, 110, 95, 255))
+        L["liquido"] = self.lbl_liq = self._label("", LBL["liquido"], size=8, color=(255, 225, 80, 255))
+        L["succion"] = self.lbl_suc = self._label("", LBL["succion"], size=8, color=(90, 185, 255, 255))
+        L["mezcla"] = self.lbl_cold = self._label("", LBL["mezcla"], size=8, color=(170, 230, 255, 255))
+        L["ambiente"] = self.lbl_in = self._label("", LBL["ambiente"], size=9, color=(160, 230, 255, 255))
+        L["aire_ext"] = self.lbl_out = self._label("", LBL["aire_ext"], size=9, color=(255, 180, 130, 255))
+        self.leader_items = {k: self._line([LBL[k], tgt], (0.85, 0.92, 1.0, 0.45), 1) for k, tgt in LEADERS.items()}
+        self.leaders = list(self.leader_items.values())
         self.outdoor_labels = [self.lbl_comp, self.lbl_eev, self.lbl_dis, self.lbl_liq, self.lbl_out,
-                               self.lbl_cond, self.lbl_suc, self.lbl_cold]
+                               self.lbl_cond, self.lbl_suc, self.lbl_cold] + self.leaders
         # Resaltado del equipo seleccionado (se ve a través de la carcasa)
         self.glow = gl.GLMeshItem(meshdata=box_mesh(), smooth=False, drawEdges=True,
                                   color=(1.0, 0.85, 0.2, 0.10), edgeColor=(1.0, 0.85, 0.2, 1.0),
@@ -467,6 +577,13 @@ class MiniSplit3D(gl.GLViewWidget):
 
     def _panel(self, item, rgb, kind):
         self.casing.append((item, rgb, kind)); return item
+
+    def _shell(self, md, rgb, kind, depth=10):
+        """Pieza de carcasa con sombreado suave y transparencia regulable (Rayos X <-> Real)."""
+        item = gl.GLMeshItem(meshdata=md, smooth=True, drawEdges=False, shader=CASE_SHADER,
+                             color=tuple(rgb) + (1,), glOptions="translucent")
+        item.setDepthValue(depth); self.addItem(item)
+        return self._panel(item, rgb, kind)
 
     def _cylinder(self, base, r, h, color, axis="z"):
         md = gl.MeshData.cylinder(rows=1, cols=28, radius=[r, r], length=h)
@@ -562,6 +679,16 @@ class MiniSplit3D(gl.GLViewWidget):
         # Pared casi opaca vista desde dentro de la casa, transparente desde fuera/arriba.
         alpha = {"Interior": 0.88, "Exterior": 0.30}.get(name, 0.16)
         self.wall.setColor((0.55, 0.60, 0.66, alpha) if name != "Interior" else (0.78, 0.74, 0.68, alpha))
+        # Algunas etiquetas cambian de lugar según la cámara para no salirse de la vista ni juntarse.
+        pos = {k: LBL_VISTA.get(name, {}).get(k, p) for k, p in LBL.items()}
+        for k, item in self.lbl_items.items():
+            item.setData(pos=pos[k])
+        # Sobre la pared clara (vista Interior) el texto celeste no se lee: se usa el azul ERP.
+        dark = name == "Interior"
+        self.lbl_items["interior"].setData(color=(16, 60, 107, 255) if dark else (140, 220, 255, 255))
+        self.lbl_items["ambiente"].setData(color=(16, 60, 107, 255) if dark else (160, 230, 255, 255))
+        for k, item in self.leader_items.items():
+            item.setData(pos=np.array([pos[k], LEADERS[k]], float))
         for l in self.outdoor_labels:
             l.setVisible(name != "Interior")
         self.air_out.setVisible(name != "Interior")
@@ -825,8 +952,8 @@ class MainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Horizontal); main.addWidget(splitter, 1)
         splitter.setContentsMargins(8, 0, 8, 0)
-        controls = QWidget(); controls.setMinimumWidth(340)
-        cl = QVBoxLayout(controls)
+        controls = QWidget(); controls.setObjectName("controls")
+        cl = QVBoxLayout(controls); cl.setContentsMargins(4, 4, 10, 4)
         cl.addWidget(self._refrigerant_box())
         cl.addWidget(self._control_box())
         cl.addWidget(self._measurement_box())
@@ -839,7 +966,11 @@ class MainWindow(QMainWindow):
         self.reset_btn = QPushButton("Reiniciar")
         self.run_btn.clicked.connect(self.toggle_run); self.reset_btn.clicked.connect(self.reset)
         buttons.addWidget(self.run_btn); buttons.addWidget(self.reset_btn); cl.addLayout(buttons)
-        splitter.addWidget(controls)
+        # Panel con desplazamiento: en pantallas bajas (laptops, escala 125 %) los campos ya no se aplastan.
+        scroll = QScrollArea(); scroll.setWidget(controls); scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame); scroll.setMinimumWidth(360)
+        splitter.addWidget(scroll)
 
         right = QTabWidget()
         self.scene = Scene3DPanel(); self.view = self.scene.view; right.addTab(self.scene, "Vista 3D")
@@ -861,7 +992,8 @@ class MainWindow(QMainWindow):
         for p in (self.plot_temp, self.plot_power, self.plot_pressure):
             p.setLabel("bottom", "tiempo simulado (min)"); p.showGrid(x=True, y=True, alpha=0.2)
         right.addTab(self.graph, "Tendencias")
-        splitter.addWidget(right); splitter.setSizes([360, 1060])
+        splitter.addWidget(right); splitter.setSizes([380, 1040])
+        splitter.setStretchFactor(0, 0); splitter.setStretchFactor(1, 1)
 
         self.timer = QTimer(); self.timer.timeout.connect(self.update_sim); self.timer.start(TICK_MS)
         # Animación 3D fluida (~33 fps), independiente del paso de simulación.
@@ -1053,7 +1185,13 @@ STYLE = """
       QPushButton { background:#1b6fa8; border:0; border-radius:5px; padding:8px; color:white; }
       QPushButton:hover { background:#2190d0; }
       QPushButton:checked { background:#2190d0; }
-      QDoubleSpinBox,QComboBox { background:#1a3550; border:1px solid #3f6a90; padding:5px; }
+      QDoubleSpinBox,QComboBox { background:#1a3550; border:1px solid #3f6a90; border-radius:4px;
+                                 padding:2px 6px; min-height:24px; }
+      QDoubleSpinBox::up-button,QDoubleSpinBox::down-button { width:18px; }
+      QScrollArea { background:transparent; }
+      QScrollBar:vertical { background:#11253b; width:10px; margin:0; }
+      QScrollBar::handle:vertical { background:#2f557a; border-radius:4px; min-height:30px; }
+      QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
       QTabWidget::pane { border:1px solid #2f557a; }
       QTabBar::tab { background:#1a3550; padding:9px 18px; }
       QTabBar::tab:selected { background:#2190d0; }

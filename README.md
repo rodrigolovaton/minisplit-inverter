@@ -8,6 +8,15 @@
 - Pruebas: `.venv\Scripts\python.exe pruebas\test_modelo.py` y `pruebas\captura.py R410A|R32`.
 - En el repositorio **no** se suben `.venv\`, `build\`, `dist\` ni `__pycache__\` (ver `.gitignore`).
 
+## Ajustes de interfaz posteriores a la v1.5 (solo visuales, sin cambios de física)
+- **Carcasas redondeadas** con sombreado suave (unidad exterior e interior), bisel del ventilador,
+  asa lateral, zócalo, patas de apoyo y panel frontal con display en la unidad interior.
+- **Etiquetas 3D sin superponerse**: las lecturas de descarga, EEV y líquido salen a la derecha de la
+  unidad exterior con línea guía; en las cámaras Interior y Superior algunas etiquetas cambian de lugar.
+- **Panel izquierdo con desplazamiento** y campos con altura mínima: ya no se aplastan en pantallas bajas
+  o con escala de Windows al 125 %.
+- `pruebas/captura.py` ajusta la ventana al tamaño de la pantalla (antes dejaba una franja blanca).
+
 ## Novedades de la v1.5
 - **Selector de refrigerante R-410A / R-32** (recuadro "REFRIGERANTE", arriba a la izquierda).
   Cada opción simula **un equipo de fábrica para ese gas**, con la misma capacidad nominal

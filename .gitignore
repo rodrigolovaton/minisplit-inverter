@@ -1,0 +1,20 @@
+# Entorno virtual y caché de Python (se recrean solos)
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Salidas de PyInstaller (el EXE se genera, no se versiona)
+build/
+dist/
+*.spec
+
+# Capturas de prueba
+pruebas/capturas/
+
+# Sistema / editores
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,1076 @@
+"""
+Mini Split Inverter - Simulador didáctico y técnico · Escuela de Refrigeración del Perú
+(versión interna 1.5; en pantalla no se muestra número de versión)
+Ciclo 3D, controles inverter, mediciones y tendencias.
+Refrigerante seleccionable: R-410A o R-32 (ver refrigerantes.py).
+Las propiedades se calculan con CoolProp cuando está instalado.
+El modo de respaldo es aproximado y se identifica en la interfaz.
+
+Cambios v1.5:
+- Selector de refrigerante R-410A / R-32. Cada opción representa un equipo diseñado para ese gas
+  con la misma capacidad nominal (el de R-32 lleva un compresor de 10 cm³/rev en lugar de 11).
+  Cambian presiones, temperaturas, caudal, descarga, potencia, límites de alerta y fichas.
+- Nueva ficha "Refrigerante" (clase de seguridad, PCG, carga, aceite, comparación R-410A/R-32).
+- Marca ERP: logo en el encabezado e ícono, título sin número de versión, colores del circuito
+  según el estándar ERP (rojo descarga, amarillo líquido, celeste baja presión).
+
+Cambios v1.4:
+- Panel lateral plegable "Equipos" con ficha en vivo de cada componente (clic en el equipo en 3D
+  o elegirlo en la lista). El equipo elegido se resalta en la vista 3D.
+- Carcasa realista por paneles con control de transparencia (Rayos X <-> Real), frente con
+  abertura del ventilador, rejillas del serpentín, tarjeta inverter y válvulas de servicio.
+
+Cambios v1.3:
+- Escena 3D renovada: pared, unidad interior con serpentín y deflector, unidad exterior con
+  compresor cilíndrico, acumulador, EEV, serpentín del condensador y ventilador que gira.
+- Animación fluida (~33 fps), partículas con color según el estado del refrigerante,
+  flujo de aire frío/caliente, etiquetas con valores en vivo, leyenda y botones de cámara.
+
+Cambios v1.2 (respecto a v1.1):
+- Corregido cierre al iniciar: pyqtgraph no tiene MeshData.cube(); se crea la malla de la caja.
+- Presiones: CoolProp entrega Pa; ahora se muestran en bar absolutos y bar manométricos.
+- Compresor: caudal másico por desplazamiento (cm3/rev) y rendimiento volumétrico.
+  Antes la capacidad salía ~0,3 kW y la habitación se calentaba en lugar de enfriar.
+- Frecuencia del compresor, EEV y ventiladores ahora afectan las presiones/temperaturas.
+- Control automático con paro/arranque por histéresis (ya no enfría por debajo de la consigna).
+- Modelo térmico de la habitación con paso de tiempo simulado; energía integrada con ese paso.
+- Flujo de partículas 3D con sentido y recorrido correctos del ciclo de refrigeración.
+- Etiquetas 3D visibles (color 0-255), mensaje con salto de línea correcto,
+  rango de temperatura interior coherente, valores visibles junto a los deslizadores.
+- Panel de diagnóstico: alerta por descarga alta, sobrecalentamiento bajo/alto, alta presión.
+"""
+import sys, os, math
+from collections import deque
+
+from PySide6.QtCore import Qt, QTimer, Signal, QPropertyAnimation, QEasingCurve
+from PySide6.QtGui import QFont, QVector3D, QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QGroupBox, QLabel, QPushButton, QSlider, QDoubleSpinBox, QComboBox,
+    QTabWidget, QSplitter, QMessageBox, QCheckBox, QFrame, QScrollArea, QSizePolicy
+)
+import pyqtgraph as pg
+import pyqtgraph.opengl as gl
+import numpy as np
+
+from equipos import EQUIPOS, details_html
+from refrigerantes import REFRIGERANTES, DEFAULT_REF, info as ref_info, psat_fallback
+
+
+
+def resource_path(name):
+    """Ruta de un archivo junto al programa (también dentro del EXE de PyInstaller)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+ERP_AZUL, ERP_CELESTE = "#103c6b", "#2190d0"
+
+try:
+    from CoolProp.CoolProp import PropsSI
+    COOLPROP_OK = True
+except Exception:
+    COOLPROP_OK = False
+
+# ---------------------------------------------------------------------------
+# Parámetros del equipo (split residencial ~12 000 BTU/h, 3,5 kW)
+# El desplazamiento del compresor depende del refrigerante (ver refrigerantes.py).
+# ---------------------------------------------------------------------------
+ETA_VOL = 0.90              # rendimiento volumétrico
+ETA_ISEN = 0.70             # rendimiento isentrópico
+ETA_MOTOR = 0.88            # rendimiento motor + variador
+P_ATM = 1.01325             # bar
+FAN_POWER_KW = 0.08         # ventiladores interior + exterior a 100 %
+
+# Habitación
+ROOM_UA = 0.12              # kW/K  (pérdidas por envolvente)
+ROOM_INTERNAL = 0.30        # kW    (personas, equipos, iluminación)
+ROOM_C = 250.0              # kJ/K  (capacidad térmica efectiva aire + mobiliario)
+SENSIBLE_RATIO = 0.75       # fracción sensible de la capacidad
+TICK_MS = 500               # periodo real de actualización
+ANIM_MS = 30                # periodo de animación 3D
+SIM_DT = 10.0               # segundos simulados por paso (simulación acelerada ×20)
+HYST = 0.5                  # K histéresis paro/arranque
+
+
+def _source(ref):
+    return f"CoolProp · {ref_info(ref)['nombre']}" if COOLPROP_OK else f"Modelo aproximado · {ref_info(ref)['nombre']}"
+
+
+def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, ref=DEFAULT_REF):
+    """Modelo cuasi-estacionario del ciclo. Devuelve presiones en bar absolutos."""
+    R = ref_info(ref)
+    fluid = R["coolprop"]
+    disp = R["desplazamiento"]
+    if not running or hz <= 0:
+        # Compresor parado: presiones se igualan hacia la temperatura exterior.
+        p_eq = PropsSI("P", "T", outdoor+273.15, "Q", 1, fluid)/1e5 if COOLPROP_OK else psat_fallback(outdoor, ref)
+        p_eq *= 0.85
+        return dict(p_low=p_eq, p_high=p_eq, tev=outdoor, tcond=outdoor, sh=0.0, sc=0.0,
+                    t_suction=indoor, t_dis=outdoor, t_liquid=outdoor, mdot=0.0,
+                    capacity=0.0, power=0.01 + FAN_POWER_KW*fan_in/100*0.4, cop=0.0,
+                    running=False, power_comp=0.0, power_fans=0.01 + FAN_POWER_KW*fan_in/100*0.4,
+                    q_cond=0.0, ratio=1.0, eta_v=0.0, rho_s=0.0, x4=0.0,
+                    h1=0.0, h2=0.0, h3=0.0, h4=0.0, ref=ref, source=_source(ref))
+
+    hz = max(20.0, min(120.0, hz))
+    # Las temperaturas de evaporación y condensación las fijan los intercambiadores y el aire,
+    # por eso se usan las mismas correlaciones para ambos refrigerantes; lo que cambia con el
+    # gas son las presiones, densidades, entalpías y la temperatura de descarga.
+    # Temperatura de evaporación: sube con aire interior caliente y más ventilación interior,
+    # baja con más frecuencia del compresor (más succión) y con EEV más cerrada.
+    tev = 6.0 + (indoor-27.0)*0.45 - (hz-60.0)*0.09 + (eev-55.0)*0.05 + (fan_in-70.0)*0.03
+    tev = max(-8.0, min(15.0, tev))
+    # Condensación: aire exterior + salto que crece con la frecuencia y baja con el ventilador.
+    tcond = outdoor + 8.0 + (hz-60.0)*0.10 + (100.0-fan_out)*0.10
+    tcond = max(outdoor+3.0, min(68.0, tcond))
+    # EEV más cerrada -> más sobrecalentamiento; más Hz con la misma apertura -> más SH.
+    sh = 5.0 + (55.0-eev)*0.18 + (hz-60.0)*0.04
+    sh = max(0.5, min(25.0, sh))
+    # Subenfriamiento: más alto con buen ventilador exterior y EEV más cerrada (líquido retenido).
+    sc = 3.0 + fan_out*0.02 + (55.0-eev)*0.04
+    sc = max(0.5, min(12.0, sc))
+    rps = hz  # se asume 1 Hz eléctrico = 1 rev/s (motor 2 polos equivalente)
+
+    if COOLPROP_OK:
+        try:
+            p_low = PropsSI("P", "T", tev+273.15, "Q", 1, fluid)            # Pa (rocío)
+            p_high = PropsSI("P", "T", tcond+273.15, "Q", 0, fluid)         # Pa (burbuja)
+            t_suction = tev + sh
+            h1 = PropsSI("H", "T", t_suction+273.15, "P", p_low, fluid)     # J/kg
+            s1 = PropsSI("S", "T", t_suction+273.15, "P", p_low, fluid)
+            rho_s = PropsSI("D", "T", t_suction+273.15, "P", p_low, fluid)
+            h2s = PropsSI("H", "P", p_high, "S", s1, fluid)
+            h2 = h1 + (h2s-h1)/ETA_ISEN
+            t_dis = PropsSI("T", "P", p_high, "H", h2, fluid) - 273.15
+            t_liq = tcond - sc
+            h3 = PropsSI("H", "T", t_liq+273.15, "P", p_high, fluid)
+            h4 = h3                                                         # expansión isoentálpica
+            # Eficiencia volumétrica cae con la relación de compresión.
+            ratio = p_high/p_low
+            eta_v = max(0.5, ETA_VOL - 0.025*(ratio-3.0))
+            mdot = disp*1e-6*rps*rho_s*eta_v                                # kg/s
+            capacity = mdot*(h1-h4)/1000                                    # kW
+            power_comp = mdot*(h2-h1)/1000/ETA_MOTOR
+            power_fans = FAN_POWER_KW*(fan_in+fan_out)/200
+            power = power_comp + power_fans
+            try:   # título de vapor a la entrada del evaporador (gas "flash")
+                hl = PropsSI("H", "P", p_low, "Q", 0, fluid); hv = PropsSI("H", "P", p_low, "Q", 1, fluid)
+                x4 = (h4-hl)/(hv-hl)
+            except Exception:
+                x4 = 0.25
+            return dict(p_low=p_low/1e5, p_high=p_high/1e5, tev=tev, tcond=tcond,
+                        sh=sh, sc=sc, t_suction=t_suction, t_dis=t_dis,
+                        t_liquid=t_liq, mdot=mdot, capacity=capacity,
+                        power=power, cop=capacity/power, running=True,
+                        power_comp=power_comp, power_fans=power_fans,
+                        q_cond=mdot*(h2-h3)/1000, ratio=ratio, eta_v=eta_v, rho_s=rho_s, x4=x4,
+                        h1=h1/1000, h2=h2/1000, h3=h3/1000, h4=h4/1000,
+                        ref=ref, source=_source(ref))
+        except Exception:
+            pass
+
+    # Respaldo orientativo (bar abs aproximados; no usar para servicio real).
+    # Coeficientes por refrigerante calibrados contra CoolProp (refrigerantes.py).
+    p_low = psat_fallback(tev, ref)
+    p_high = psat_fallback(tcond, ref)
+    t_suction = tev + sh
+    t_liq = tcond - sc
+    ratio = p_high/p_low
+    a, b, c = R["tdis"]
+    t_dis = t_suction + a + b*(ratio-1.0) + c*sh
+    lift = tcond - tev
+    rho_s = R["rho_k"]*p_low*284.0/(t_suction+273.15)
+    eta_v = max(0.5, ETA_VOL - 0.025*(ratio-3.0))
+    mdot = disp*1e-6*rps*rho_s*eta_v
+    a, b, c, d = R["dh"]
+    dh_evap = a + b*(t_liq-40.0) + c*sh + d*tev                     # kJ/kg
+    capacity = mdot*dh_evap
+    cop = R["cop_k"]*(tev+273.15)/max(lift, 5.0)
+    power_comp = capacity/cop/ETA_MOTOR
+    power_fans = FAN_POWER_KW*(fan_in+fan_out)/200
+    power = power_comp + power_fans
+    h3 = R["h_liq"][0] + R["h_liq"][1]*t_liq; h4 = h3; h1 = h4 + dh_evap
+    h2 = h1 + power_comp*ETA_MOTOR/max(mdot, 1e-6)
+    hl = R["hl_ev"][0] + R["hl_ev"][1]*tev
+    lat = R["lat_ev"][0] + R["lat_ev"][1]*tev
+    x4 = max(0.0, min(1.0, (h4-hl)/lat))
+    return dict(p_low=p_low, p_high=p_high, tev=tev, tcond=tcond,
+                sh=sh, sc=sc, t_suction=t_suction, t_dis=t_dis,
+                t_liquid=t_liq, mdot=mdot, capacity=capacity,
+                power=power, cop=capacity/power, running=True,
+                power_comp=power_comp, power_fans=power_fans,
+                q_cond=capacity+power_comp*ETA_MOTOR, ratio=ratio, eta_v=eta_v, rho_s=rho_s,
+                x4=x4, h1=h1, h2=h2, h3=h3, h4=h4, ref=ref, source=_source(ref))
+
+
+def diagnose(st):
+    """Mensajes didácticos según el estado del ciclo (límites según el refrigerante)."""
+    if not st["running"]:
+        return "Compresor detenido (consigna alcanzada). Presiones igualándose."
+    R = ref_info(st.get("ref", DEFAULT_REF))
+    msgs = []
+    if st["t_dis"] > R["descarga_alarma"]:
+        msgs.append(f"⚠ Temperatura de descarga alta (>{R['descarga_alarma']:.0f} °C con {R['nombre']}): "
+                    "riesgo para el aceite.")
+    if st["sh"] < 2:
+        msgs.append("⚠ Sobrecalentamiento bajo (<2 K): riesgo de retorno de líquido.")
+    elif st["sh"] > 12:
+        msgs.append("⚠ Sobrecalentamiento alto (>12 K): evaporador subalimentado, abrir EEV.")
+    if st["p_high"] > 40:
+        msgs.append("⚠ Alta presión elevada (>40 bar abs): revisar ventilador/condensador.")
+    if st["tev"] < 0:
+        msgs.append("⚠ Evaporación bajo 0 °C: riesgo de escarcha en el evaporador.")
+    return "\n".join(msgs) if msgs else "✔ Funcionamiento dentro de rangos normales."
+
+
+# ---------------------------------------------------------------------------
+# Vista 3D
+#   Ejes: x a lo largo de la pared, y>0 interior de la casa, y<0 exterior, z hacia arriba.
+# ---------------------------------------------------------------------------
+def box_mesh():
+    """Cubo unitario centrado en el origen (pyqtgraph no trae MeshData.cube)."""
+    v = np.array([[x, y, z] for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)])
+    f = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
+                  [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+    return gl.MeshData(vertexes=v, faces=f)
+
+
+def panel_with_hole(x0, x1, z0, z1, y, cx, cz, r, cell=0.05):
+    """Panel vertical (plano XZ) con una abertura circular para el ventilador."""
+    xs = np.arange(x0, x1 + 1e-9, cell); zs = np.arange(z0, z1 + 1e-9, cell)
+    verts, faces = [], []
+    for i in range(len(xs)-1):
+        for j in range(len(zs)-1):
+            mx, mz = (xs[i]+xs[i+1])/2, (zs[j]+zs[j+1])/2
+            if (mx-cx)**2 + (mz-cz)**2 < r*r:
+                continue
+            k = len(verts)
+            verts += [(xs[i], y, zs[j]), (xs[i+1], y, zs[j]), (xs[i+1], y, zs[j+1]), (xs[i], y, zs[j+1])]
+            faces += [[k, k+1, k+2], [k, k+2, k+3]]
+    return gl.MeshData(vertexes=np.array(verts), faces=np.array(faces))
+
+
+def blades_mesh(n=4, r_in=0.10, r_out=0.52, width=0.30):
+    """Aspas de ventilador axial en el plano XZ (eje de giro = Y)."""
+    verts, faces = [], []
+    for b in range(n):
+        a = 2*math.pi*b/n
+        pts = []
+        for r, da, dy in ((r_in, -width*0.6, -0.04), (r_in, width*0.6, 0.04),
+                          (r_out, width, 0.06), (r_out, -width*0.3, -0.06)):
+            pts.append((r*math.cos(a+da), dy, r*math.sin(a+da)))
+        k = len(verts); verts += pts
+        faces += [[k, k+1, k+2], [k, k+2, k+3]]
+    # buje
+    hub = gl.MeshData.cylinder(rows=1, cols=16, radius=[0.12, 0.12], length=0.12)
+    hv = hub.vertexes(); hv = np.c_[hv[:, 0], hv[:, 2]-0.06, hv[:, 1]]
+    k = len(verts); verts += hv.tolist(); faces += (hub.faces()+k).tolist()
+    return gl.MeshData(vertexes=np.array(verts), faces=np.array(faces))
+
+
+def serpentine(x0, x1, y, z0, z1, passes, n=10):
+    """Serpentín: pasadas horizontales alternadas entre x0 y x1, de z0 a z1, con curvas."""
+    pts = []
+    for i in range(passes):
+        z = z0 + (z1-z0)*i/(passes-1)
+        a, b = (x0, x1) if i % 2 == 0 else (x1, x0)
+        pts += [(a, y, z), (b, y, z)]
+        if i < passes-1:  # codo semicircular
+            zn = z0 + (z1-z0)*(i+1)/(passes-1)
+            r = (zn-z)/2; sgn = 1 if b > a else -1
+            for k in range(1, n):
+                t = math.pi*k/n
+                pts.append((b + sgn*r*math.sin(t)*0.6, y, z + r - r*math.cos(t)))
+    return pts
+
+
+def circle(cx, y, cz, r, n=48):
+    return [(cx + r*math.cos(2*math.pi*k/n), y, cz + r*math.sin(2*math.pi*k/n)) for k in range(n+1)]
+
+
+def lerp_colors(c0, c1, n):
+    c0, c1 = np.array(c0, float), np.array(c1, float)
+    return np.array([c0 + (c1-c0)*k/max(1, n-1) for k in range(n)])
+
+
+# Estándar ERP: rojo descarga, amarillo líquido, celeste lado de baja.
+C_HOT = (0.95, 0.16, 0.12, 1)     # gas de descarga (rojo)
+C_LIQ = (1.00, 0.86, 0.10, 1)     # líquido de alta (amarillo)
+C_MIX = (0.62, 0.90, 1.00, 1)     # mezcla fría tras la EEV (celeste claro)
+C_SUC = (0.13, 0.62, 0.95, 1)     # gas de succión (celeste ERP)
+
+# Geometría
+COMP_XY = (1.10, -1.85)
+COMP_R, COMP_H, COMP_Z0 = 0.28, 0.80, 0.12
+EEV_C = (1.15, -1.45, 0.70)
+FAN_C = (-0.55, -2.22, 0.78)
+LOUVER = (0.0, 0.80, 2.22)
+
+COND_COIL = serpentine(0.40, -1.50, -1.40, 1.30, 0.25, 8)
+EVAP_COIL = serpentine(1.25, -1.25, 0.40, 2.30, 2.90, 6)
+
+SECTIONS = [  # (nombre, puntos, color inicio, color fin) en el sentido del flujo
+    ("descarga", [(1.10, -1.85, 0.95), (1.10, -1.85, 1.30), (0.40, -1.40, 1.30)], C_HOT, C_HOT),
+    ("condensador", COND_COIL, C_HOT, C_LIQ),
+    ("liquido", [COND_COIL[-1], (0.75, -1.40, 0.25), (0.75, -1.45, 0.70), (1.00, -1.45, 0.70)], C_LIQ, C_LIQ),
+    ("eev", [(1.00, -1.45, 0.70), (1.30, -1.45, 0.70)], C_LIQ, C_MIX),
+    ("linea_fria", [(1.30, -1.45, 0.70), (1.55, -1.45, 0.70), (1.55, -0.35, 0.70),
+                    (1.55, -0.35, 2.30), (1.55, 0.40, 2.30), EVAP_COIL[0]], C_MIX, C_MIX),
+    ("evaporador", EVAP_COIL, C_MIX, C_SUC),
+    ("succion", [EVAP_COIL[-1], (1.80, 0.40, 2.90), (1.80, -0.45, 2.90), (1.80, -0.45, 1.10),
+                 (1.42, -1.30, 1.10), (1.42, -1.62, 1.10), (1.42, -1.62, 0.72)], C_SUC, C_SUC),
+]
+
+VIEWS = {
+    "General": dict(center=(0.1, -0.6, 1.4), distance=10.5, elevation=20, azimuth=-62),
+    "Exterior": dict(center=(0.1, -1.8, 0.8), distance=6.5, elevation=20, azimuth=-105),
+    "Interior": dict(center=(0.0, 0.6, 2.3), distance=6.0, elevation=10, azimuth=62),
+    "Superior": dict(center=(0.1, -0.6, 1.2), distance=11.0, elevation=80, azimuth=-90),
+}
+
+
+class MiniSplit3D(gl.GLViewWidget):
+    N_REF = 90       # partículas de refrigerante
+    N_AIR = 60       # partículas de aire por unidad
+    picked = Signal(str)   # clave del equipo clicado
+
+    def __init__(self):
+        super().__init__()
+        self.setBackgroundColor((14, 24, 36, 255))
+        self.auto_rotate = False
+        self.state = dict(hz=60, running=True, fan_in=70, fan_out=70, eev=55,
+                          st=None, indoor=30, outdoor=35, setpoint=24)
+        self.phase = 0.0; self.fan_angle = 0.0; self.air_phase = 0.0
+        self.casing = []          # (item, rgb, tipo) paneles con transparencia regulable
+        self.current_view = "General"
+        self.selected = None; self._press = None; self.glow_t = 0.0
+
+        # Piso y pared
+        grid = gl.GLGridItem(); grid.setSize(14, 10); grid.setSpacing(0.5, 0.5)
+        grid.setColor((80, 110, 130, 90)); self.addItem(grid)
+        self._box((0, -1.5, -0.01), (6, 4.5, 0.02), (0.10, 0.16, 0.20, 1.0), edges=False, opaque=True)   # vereda exterior
+        self._box((0, 1.6, -0.01), (6, 3.0, 0.02), (0.20, 0.16, 0.13, 1.0), edges=False, opaque=True)    # piso interior
+        self.wall = self._box((0, 0.05, 1.8), (6, 0.20, 3.6), (0.55, 0.60, 0.66, 0.16), depth=15)        # pared (se dibuja tras las carcasas)
+
+        # Unidad exterior: base, carcasa, divisor, compresor, EEV, ventilador, rejilla, serpentín
+        self._box((0, -1.8, 0.04), (3.5, 1.1, 0.08), (0.15, 0.18, 0.20, 1), edges=False, opaque=True)
+        shell = (0.90, 0.91, 0.88)
+        self._panel(self._box((0, -1.8, 1.52), (3.4, 1.0, 0.03), shell + (1,), depth=10), shell, "solid")      # techo
+        self._panel(self._box((1.70, -1.8, 0.80), (0.03, 1.0, 1.44), shell + (1,), depth=10), shell, "solid")  # lateral der.
+        self._panel(self._box((0.98, -2.30, 0.80), (1.44, 0.03, 1.44), shell + (1,), depth=10), shell, "solid")  # frente compresor
+        front = gl.GLMeshItem(meshdata=panel_with_hole(-1.70, 0.26, 0.08, 1.52, -2.30, FAN_C[0], FAN_C[2], 0.60),
+                              smooth=False, drawEdges=False, color=shell + (1,), glOptions="translucent")
+        front.setDepthValue(10); self.addItem(front); self._panel(front, shell, "solid")                     # frente ventilador
+        guard = (0.55, 0.62, 0.60)
+        self._panel(self._box((-1.70, -1.8, 0.80), (0.03, 1.0, 1.44), guard + (1,), depth=10), guard, "guard")  # rejilla izq.
+        self._panel(self._box((0, -1.30, 0.80), (3.4, 0.03, 1.44), guard + (1,), depth=10), guard, "guard")     # rejilla trasera
+        self._box((0.58, -1.8, 0.80), (0.03, 0.98, 1.40), (0.7, 0.75, 0.8, 0.18), depth=9)                     # divisor
+        self._line(circle(FAN_C[0], -2.32, FAN_C[2], 0.60), (0.25, 0.28, 0.30, 1), 3)                           # borde abertura
+        # Tarjeta inverter con disipador y componentes
+        self._box((1.12, -2.16, 1.28), (0.50, 0.03, 0.34), (0.08, 0.42, 0.24, 1), opaque=True, edges=False)
+        self._box((0.98, -2.12, 1.30), (0.16, 0.08, 0.16), (0.70, 0.72, 0.75, 1), opaque=True)                 # disipador
+        for dx, dz in ((1.18, 1.38), (1.28, 1.20), (1.18, 1.18)):
+            self._box((dx, -2.13, dz), (0.07, 0.03, 0.06), (0.05, 0.05, 0.07, 1), opaque=True, edges=False)
+        self._cylinder((1.30, -2.10, 1.32), 0.035, 0.10, (0.15, 0.25, 0.65, 1), axis="y")                      # condensador electrolítico
+        # Válvulas de servicio (bronce) en la parte trasera
+        for vx, vz in ((1.55, 0.70), (1.42, 1.10)):
+            self._cylinder((vx, -1.40, vz), 0.06, 0.16, (0.80, 0.60, 0.25, 1), axis="y")
+        steel = (0.42, 0.47, 0.52, 1)
+        self._cylinder((COMP_XY[0], COMP_XY[1], COMP_Z0), COMP_R, COMP_H, steel)
+        self._sphere((COMP_XY[0], COMP_XY[1], COMP_Z0+COMP_H), COMP_R, steel)
+        self._cylinder((COMP_XY[0], COMP_XY[1], COMP_Z0-0.02), COMP_R+0.04, 0.06, (0.2, 0.2, 0.22, 1))  # base
+        self._cylinder((1.42, -1.62, 0.20), 0.09, 0.50, (0.30, 0.34, 0.38, 1))                          # acumulador
+        self._sphere((1.42, -1.62, 0.70), 0.09, (0.30, 0.34, 0.38, 1))
+        self._line([(1.42, -1.62, 0.25), (1.42, -1.62, 0.15), (1.30, -1.75, 0.30)], C_SUC, 4)
+        self.eev_item = self._cylinder((EEV_C[0]-0.12, EEV_C[1], EEV_C[2]), 0.09, 0.26,
+                                       (0.80, 0.62, 0.30, 1), axis="x")
+        self._cylinder((EEV_C[0], EEV_C[1], EEV_C[2]+0.05), 0.05, 0.22, (0.85, 0.85, 0.88, 1))         # bobina EEV
+        self.fan_blades = gl.GLMeshItem(meshdata=blades_mesh(), smooth=False, drawEdges=True,
+                                        edgeColor=(0.9, 0.95, 1.0, 0.8),
+                                        color=(0.45, 0.55, 0.62, 0.95), glOptions="translucent")
+        self.addItem(self.fan_blades)
+        for r in (0.25, 0.42, 0.58):
+            self._line(circle(FAN_C[0], -2.31, FAN_C[2], r), (0.75, 0.8, 0.85, 0.6), 1.5)
+        for k in range(8):
+            a = math.pi*k/8
+            self._line([(FAN_C[0]-0.58*math.cos(a), -2.31, FAN_C[2]-0.58*math.sin(a)),
+                        (FAN_C[0]+0.58*math.cos(a), -2.31, FAN_C[2]+0.58*math.sin(a))], (0.75, 0.8, 0.85, 0.45), 1)
+        for x in np.linspace(-1.5, 0.4, 20):   # aletas del condensador
+            self._line([(x, -1.36, 0.20), (x, -1.36, 1.36)], (0.55, 0.75, 0.65, 0.35), 1)
+
+        # Unidad interior: carcasa, frente, deflector, ventilador tangencial, aletas
+        white = (0.95, 0.96, 0.97)
+        self._panel(self._box((0, 0.47, 2.60), (3.0, 0.55, 0.85), white + (1,), depth=10), white, "solid")
+        self._panel(self._box((0, 0.76, 2.72), (3.0, 0.02, 0.55), (0.98, 0.99, 1.0, 1), depth=11), (0.98, 0.99, 1.0), "solid")
+        self._box((0.85, 0.775, 2.80), (0.45, 0.01, 0.16), (0.05, 0.08, 0.12, 0.95), edges=False, depth=12)  # display
+        self.louver = self._box(LOUVER, (2.6, 0.22, 0.03), (0.85, 0.9, 0.95, 0.9), rot=(-30, 1, 0, 0))
+        self._cylinder((-1.3, 0.62, 2.33), 0.10, 2.6, (0.35, 0.42, 0.48, 1), axis="x")
+        for x in np.linspace(-1.25, 1.25, 26):
+            self._line([(x, 0.37, 2.25), (x, 0.37, 2.95)], (0.6, 0.8, 0.95, 0.30), 1)
+        self.display = self._label("24.0 °C", (0.66, 0.80, 2.76), size=11, color=(120, 230, 255, 255))
+
+        # Tuberías y serpentines
+        self.loop = []
+        self.loop_cols = []
+        for name, pts, c0, c1 in SECTIONS:
+            width = 3 if name in ("condensador", "evaporador") else 6
+            cols = lerp_colors(c0, c1, len(pts))
+            self._line(pts, cols, width)
+            self.loop += pts if not self.loop else pts[1:]
+            self.loop_cols += cols.tolist() if not self.loop_cols else cols[1:].tolist()
+        self.loop = np.array(self.loop, float); self.loop_cols = np.array(self.loop_cols)
+        seg = np.linalg.norm(np.diff(self.loop, axis=0), axis=1)
+        self.loop_s = np.concatenate([[0], np.cumsum(seg)]) / seg.sum()
+
+        self.ref = gl.GLScatterPlotItem(pos=np.zeros((self.N_REF, 3)), size=8, pxMode=True)
+        self.ref.setGLOptions("translucent"); self.ref.setDepthValue(1); self.addItem(self.ref)
+        self.air_in = gl.GLScatterPlotItem(pos=np.zeros((self.N_AIR, 3)), size=6, pxMode=True)
+        self.air_out = gl.GLScatterPlotItem(pos=np.zeros((self.N_AIR, 3)), size=6, pxMode=True)
+        for it in (self.air_in, self.air_out):
+            it.setGLOptions("additive"); it.setDepthValue(21); self.addItem(it)
+        rng = np.random.default_rng(7)
+        self.air_seed = rng.random((self.N_AIR, 3))
+
+        # Etiquetas
+        self._label("UNIDAD INTERIOR · EVAPORADOR", (-1.5, 0.95, 3.35), size=10, color=(140, 220, 255, 255))
+        self.lbl_cond = self._label("UNIDAD EXTERIOR · CONDENSADOR", (-1.7, -2.3, 1.85), size=10, color=(140, 255, 180, 255))
+        self._label("PARED", (-2.9, 0.05, 3.7), size=8, color=(170, 180, 190, 255))
+        self.lbl_comp = self._label("COMPRESOR", (0.75, -2.35, 0.00), size=9, color=(255, 255, 255, 255))
+        self.lbl_eev = self._label("EEV", (0.70, -1.45, 0.92), size=9, color=(255, 225, 90, 255))
+        self.lbl_dis = self._label("", (0.65, -1.9, 1.62), size=8, color=(255, 110, 95, 255))
+        self.lbl_liq = self._label("", (-1.6, -2.4, 0.00), size=8, color=(255, 225, 80, 255))
+        self.lbl_suc = self._label("", (1.95, -0.45, 1.60), size=8, color=(90, 185, 255, 255))
+        self.lbl_cold = self._label("", (1.95, -0.35, 2.15), size=8, color=(170, 230, 255, 255))
+        self.lbl_in = self._label("", (-1.5, 1.3, 1.35), size=9, color=(160, 230, 255, 255))
+        self.lbl_out = self._label("", (-2.6, -3.6, 0.3), size=9, color=(255, 180, 130, 255))
+        self.outdoor_labels = [self.lbl_comp, self.lbl_eev, self.lbl_dis, self.lbl_liq, self.lbl_out,
+                               self.lbl_cond, self.lbl_suc, self.lbl_cold]
+        # Resaltado del equipo seleccionado (se ve a través de la carcasa)
+        self.glow = gl.GLMeshItem(meshdata=box_mesh(), smooth=False, drawEdges=True,
+                                  color=(1.0, 0.85, 0.2, 0.10), edgeColor=(1.0, 0.85, 0.2, 1.0),
+                                  glOptions="additive")
+        self.glow.setDepthValue(60); self.glow.setVisible(False); self.addItem(self.glow)
+        self.set_casing(15)
+        self.set_view("General")
+
+    # ---- helpers de construcción ----
+    def _box(self, pos, size, color, edges=True, opaque=False, depth=0, rot=None):
+        item = gl.GLMeshItem(meshdata=box_mesh(), smooth=False, drawFaces=True, drawEdges=edges,
+                             color=color, edgeColor=(0.75, 0.88, 0.95, 0.55),
+                             glOptions="opaque" if opaque else "translucent")
+        item.scale(*size)
+        if rot:
+            item.rotate(*rot)
+        item.translate(*pos); item.setDepthValue(depth)
+        self.addItem(item); return item
+
+    def _panel(self, item, rgb, kind):
+        self.casing.append((item, rgb, kind)); return item
+
+    def _cylinder(self, base, r, h, color, axis="z"):
+        md = gl.MeshData.cylinder(rows=1, cols=28, radius=[r, r], length=h)
+        item = gl.GLMeshItem(meshdata=md, smooth=True, shader="shaded", color=color, glOptions="opaque")
+        if axis == "x":
+            item.rotate(90, 0, 1, 0)
+        elif axis == "y":
+            item.rotate(90, 1, 0, 0)
+        item.translate(*base); self.addItem(item); return item
+
+    def _sphere(self, c, r, color):
+        item = gl.GLMeshItem(meshdata=gl.MeshData.sphere(rows=12, cols=24, radius=r), smooth=True,
+                             shader="shaded", color=color, glOptions="opaque")
+        item.translate(*c); self.addItem(item); return item
+
+    def _line(self, pts, color, width):
+        item = gl.GLLinePlotItem(pos=np.array(pts, float), color=color, width=width,
+                                 antialias=True, mode="line_strip")
+        self.addItem(item); return item
+
+    def _label(self, text, pos, size=9, color=(255, 255, 255, 255)):
+        f = QFont("Segoe UI", size); f.setBold(True)
+        item = gl.GLTextItem(pos=pos, text=text, color=color, font=f)
+        item.setDepthValue(100)  # dibujar al final para que paredes/carcasas no tapen el texto
+        self.addItem(item); return item
+
+    # ---- carcasa: 0 = rayos X, 100 = aspecto real ----
+    def set_casing(self, pct):
+        a = 0.06 + 0.94*pct/100.0
+        for item, rgb, kind in self.casing:
+            alpha = a if kind == "solid" else min(a, 0.32)
+            item.setColor(tuple(rgb) + (alpha,))
+
+    # ---- selección de equipos ----
+    def highlight(self, key):
+        self.selected = key
+        if key is None or key not in EQUIPOS:
+            self.glow.setVisible(False); return
+        _, c, size, _ = EQUIPOS[key]
+        if c is None:                      # fichas sin equipo físico (p. ej. refrigerante)
+            self.glow.setVisible(False); return
+        self.glow.resetTransform(); self.glow.scale(*size); self.glow.translate(*c)
+        self.glow.setVisible(True)
+
+    def _project(self, p):
+        w, h = self.width(), self.height()
+        dpr = self.devicePixelRatioF()
+        region = (0, 0, int(w*dpr), int(h*dpr))
+        try:
+            proj = self.projectionMatrix(region, region)
+        except TypeError:
+            proj = self.projectionMatrix()
+        v = (proj * self.viewMatrix()).map(QVector3D(*p))
+        if not -1.0 <= v.z() <= 1.0:
+            return None
+        return (v.x()+1)/2*w, (1-v.y())/2*h
+
+    def pick(self, x, y):
+        best, dist = None, 70.0
+        for key, (_, _, _, anchor) in EQUIPOS.items():
+            if anchor is None:
+                continue
+            if self.current_view == "Interior" and anchor[1] < 0:
+                continue
+            pt = self._project(anchor)
+            if pt is None:
+                continue
+            d = math.hypot(pt[0]-x, pt[1]-y)
+            if d < dist:
+                best, dist = key, d
+        return best
+
+    def mousePressEvent(self, ev):
+        self._press = ev.position()
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        if self._press is not None and ev.button() == Qt.LeftButton:
+            d = ev.position() - self._press
+            if abs(d.x()) + abs(d.y()) < 5:
+                key = self.pick(ev.position().x(), ev.position().y())
+                if key:
+                    self.picked.emit(key)
+        self._press = None
+
+    # ---- cámara ----
+    def set_view(self, name):
+        self.current_view = name
+        v = VIEWS[name]
+        self.opts["center"] = pg.Vector(*v["center"])
+        self.setCameraPosition(distance=v["distance"], elevation=v["elevation"], azimuth=v["azimuth"])
+        # Pared casi opaca vista desde dentro de la casa, transparente desde fuera/arriba.
+        alpha = {"Interior": 0.88, "Exterior": 0.30}.get(name, 0.16)
+        self.wall.setColor((0.55, 0.60, 0.66, alpha) if name != "Interior" else (0.78, 0.74, 0.68, alpha))
+        for l in self.outdoor_labels:
+            l.setVisible(name != "Interior")
+        self.air_out.setVisible(name != "Interior")
+        self.lbl_in.setVisible(name != "Exterior")
+
+    # ---- estado y animación ----
+    def set_state(self, **kw):
+        self.state.update(kw)
+        s, st = self.state, self.state["st"]
+        self.display.setData(text=f"{s['indoor']:.1f} °C")
+        self.lbl_in.setData(text=f"AMBIENTE {s['indoor']:.1f} °C  ·  consigna {s['setpoint']:.1f} °C")
+        self.lbl_out.setData(text=f"AIRE EXTERIOR {s['outdoor']:.1f} °C")
+        self.lbl_comp.setData(text=f"COMPRESOR {s['hz']:.0f} Hz" if s["running"] else "COMPRESOR  OFF")
+        if st:
+            self.lbl_cond.setData(text=f"UNIDAD EXTERIOR · CONDENSADOR · {ref_info(st.get('ref'))['nombre']}")
+        self.lbl_eev.setData(text=f"EEV {s['eev']:.0f} %")
+        if st and st["running"]:
+            psig = lambda p: (p-P_ATM)*14.504
+            self.lbl_dis.setData(text=f"DESCARGA {st['t_dis']:.0f} °C · {psig(st['p_high']):.0f} psig")
+            self.lbl_liq.setData(text=f"LÍQUIDO {st['t_liquid']:.0f} °C  (SC {st['sc']:.1f} K)")
+            self.lbl_suc.setData(text=f"SUCCIÓN {st['t_suction']:.1f} °C · {psig(st['p_low']):.0f} psig  (SH {st['sh']:.1f} K)")
+            self.lbl_cold.setData(text=f"MEZCLA {st['tev']:.1f} °C")
+        else:
+            for l in (self.lbl_dis, self.lbl_liq, self.lbl_suc, self.lbl_cold):
+                l.setData(text="")
+
+    def tick(self, dt):
+        s = self.state
+        on = s["running"]
+        if self.auto_rotate:
+            self.orbit(12*dt, 0)
+        if self.glow.visible():
+            self.glow_t += dt
+            k = 0.5 + 0.5*math.sin(self.glow_t*4)
+            self.glow.setColor((1.0, 0.85, 0.2, 0.02 + 0.06*k))
+        # Refrigerante: velocidad proporcional a la frecuencia del compresor
+        if on:
+            self.phase += dt*0.035*(s["hz"]/60.0)
+        t = (np.arange(self.N_REF)/self.N_REF + self.phase) % 1.0
+        idx = np.clip(np.searchsorted(self.loop_s, t, side="right")-1, 0, len(self.loop)-2)
+        f = ((t-self.loop_s[idx])/(self.loop_s[idx+1]-self.loop_s[idx]))[:, None]
+        pos = self.loop[idx]*(1-f) + self.loop[idx+1]*f
+        cols = self.loop_cols[idx]*(1-f) + self.loop_cols[idx+1]*f
+        cols[:, 3] = 1.0 if on else 0.35
+        self.ref.setData(pos=pos, color=cols)
+
+        # Ventilador exterior girando
+        fan_speed = s["fan_out"]/100.0 if on else 0.0
+        self.fan_angle = (self.fan_angle + dt*900*fan_speed) % 360
+        self.fan_blades.resetTransform()
+        self.fan_blades.rotate(self.fan_angle, 0, 1, 0)
+        self.fan_blades.translate(*FAN_C)
+
+        # Flujo de aire
+        self.air_phase += dt*0.45
+        a = self.air_seed
+        # Interior: aire frío sale por el deflector hacia la sala
+        k_in = (a[:, 0] + self.air_phase*(0.4+0.6*s["fan_in"]/100)) % 1.0
+        p_in = np.c_[(a[:, 1]-0.5)*2.5 + (a[:, 2]-0.5)*0.4*k_in,
+                     LOUVER[1] + 0.1 + 1.8*k_in,
+                     LOUVER[2] - 0.05 - 1.1*k_in**1.3 + (a[:, 2]-0.5)*0.25]
+        c_in = np.zeros((self.N_AIR, 4))
+        c_in[:] = (0.45, 0.85, 1.0, 1) if on else (0.6, 0.6, 0.6, 1)
+        c_in[:, 3] = (1-k_in)*0.55
+        self.air_in.setData(pos=p_in, color=c_in)
+        # Exterior: aire caliente expulsado por el ventilador
+        k_out = (a[:, 1] + self.air_phase*(0.3+0.9*fan_speed)) % 1.0
+        ang = a[:, 0]*2*math.pi; rad = a[:, 2]*0.5
+        p_out = np.c_[FAN_C[0] + np.cos(ang)*rad*(1+k_out),
+                      FAN_C[1] - 0.15 - 2.0*k_out,
+                      FAN_C[2] + np.sin(ang)*rad*(1+k_out) + 0.3*k_out]
+        c_out = np.zeros((self.N_AIR, 4))
+        c_out[:] = (1.0, 0.45, 0.20, 1)
+        c_out[:, 3] = (1-k_out)*(0.6 if on else 0.0)*max(fan_speed, 0.2)
+        self.air_out.setData(pos=p_out, color=c_out)
+
+
+class Scene3DPanel(QWidget):
+    """Vista 3D + barra de herramientas + leyenda + panel lateral plegable con fichas de equipos."""
+    DRAWER_W = 380
+
+    def __init__(self):
+        super().__init__()
+        self.ctx = None
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
+        bar = QHBoxLayout(); bar.setContentsMargins(6, 6, 6, 0)
+        self.view = MiniSplit3D()
+        bar.addWidget(QLabel("Cámara:"))
+        for name in VIEWS:
+            b = QPushButton(name); b.setFixedHeight(28)
+            b.clicked.connect(lambda _=False, n=name: self.view.set_view(n))
+            bar.addWidget(b)
+        self.rot = QCheckBox("Girar")
+        self.rot.toggled.connect(lambda v: setattr(self.view, "auto_rotate", v))
+        bar.addWidget(self.rot)
+        bar.addSpacing(16)
+        bar.addWidget(QLabel("Carcasa:"))
+        bx = QPushButton("Rayos X"); bx.setFixedHeight(28)
+        self.casing = QSlider(Qt.Horizontal); self.casing.setRange(0, 100); self.casing.setValue(15)
+        self.casing.setFixedWidth(110); self.casing.setToolTip("0 % = ver por dentro · 100 % = aspecto real")
+        br = QPushButton("Real"); br.setFixedHeight(28)
+        bx.clicked.connect(lambda: self.casing.setValue(0)); br.clicked.connect(lambda: self.casing.setValue(100))
+        self.casing.valueChanged.connect(self.view.set_casing)
+        bar.addWidget(bx); bar.addWidget(self.casing); bar.addWidget(br)
+        bar.addStretch()
+        self.btn_drawer = QPushButton("☰  Equipos"); self.btn_drawer.setFixedHeight(28)
+        self.btn_drawer.setCheckable(True); self.btn_drawer.toggled.connect(self.toggle_drawer)
+        bar.addWidget(self.btn_drawer)
+        lay.addLayout(bar)
+
+        body = QHBoxLayout(); body.setContentsMargins(0, 0, 0, 0); body.setSpacing(0)
+        body.addWidget(self.view, 1)
+        body.addWidget(self._build_drawer())
+        lay.addLayout(body, 1)
+
+        legend = QLabel(
+            "<b>Refrigerante</b><br>"
+            "<span style='color:#f2291f'>■</span> Gas caliente (descarga)<br>"
+            "<span style='color:#ffdb1a'>■</span> Líquido de alta<br>"
+            "<span style='color:#9ee6ff'>■</span> Mezcla fría (tras EEV)<br>"
+            "<span style='color:#219ef2'>■</span> Gas de succión<br>"
+            "<b>Aire</b><br>"
+            "<span style='color:#73d9ff'>●</span> Aire frío a la sala<br>"
+            "<span style='color:#ff7333'>●</span> Calor expulsado afuera", self.view)
+        legend.setStyleSheet("background:rgba(10,20,30,190);border:1px solid #3d5a6e;"
+                             "border-radius:6px;padding:8px;color:#dfeaf0;font-size:12px")
+        legend.move(12, 12); legend.adjustSize()
+        hint = QLabel("Clic en un equipo = ver su ficha · arrastrar = girar · rueda = zoom · "
+                      "Ctrl+arrastrar = desplazar", self.view)
+        hint.setStyleSheet("background:rgba(10,20,30,160);color:#9fc0d3;font-size:11px;"
+                           "padding:4px 8px;border-radius:4px")
+        hint.adjustSize(); self._hint = hint
+        self.view.picked.connect(self.show_equipment)
+
+    def _build_drawer(self):
+        d = QFrame(); d.setObjectName("drawer")
+        d.setStyleSheet("#drawer{background:#111d28;border-left:1px solid #3d5a6e;}")
+        d.setMaximumWidth(0); d.setMinimumWidth(0)
+        d.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        v = QVBoxLayout(d); v.setContentsMargins(12, 10, 10, 10)
+        head = QHBoxLayout()
+        t = QLabel("FICHA DEL EQUIPO"); t.setStyleSheet("color:#8fd3ff;font-weight:700;letter-spacing:1px")
+        close = QPushButton("✕"); close.setFixedSize(28, 28)
+        close.clicked.connect(lambda: self.btn_drawer.setChecked(False))
+        head.addWidget(t); head.addStretch(); head.addWidget(close); v.addLayout(head)
+        self.combo = QComboBox()
+        for key, (name, *_rest) in EQUIPOS.items():
+            self.combo.addItem(name, key)
+        self.combo.currentIndexChanged.connect(self._combo_changed)
+        v.addWidget(self.combo)
+        self.chk_glow = QCheckBox("Resaltar en la vista 3D"); self.chk_glow.setChecked(True)
+        self.chk_glow.toggled.connect(lambda _: self._apply_highlight())
+        v.addWidget(self.chk_glow)
+        self.details = QLabel(); self.details.setWordWrap(True); self.details.setTextFormat(Qt.RichText)
+        self.details.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.details.setStyleSheet("background:transparent;padding:2px 4px 8px 0")
+        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(self.details)
+        sa.setStyleSheet("QScrollArea{border:0;background:transparent}")
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        v.addWidget(sa, 1)
+        self.drawer = d
+        self.anim = QPropertyAnimation(d, b"maximumWidth", self)
+        self.anim.setDuration(220); self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        return d
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._place_hint()
+
+    def _place_hint(self):
+        self._hint.move(12, max(0, self.view.height() - self._hint.height() - 10))
+
+    def toggle_drawer(self, open_):
+        self.anim.stop()
+        self.anim.setStartValue(self.drawer.width())
+        self.anim.setEndValue(self.DRAWER_W if open_ else 0)
+        self.drawer.setMinimumWidth(0)
+        self.anim.start()
+        self._apply_highlight()
+        self.refresh()
+
+    def show_equipment(self, key):
+        i = self.combo.findData(key)
+        if i >= 0:
+            self.combo.setCurrentIndex(i)
+        if not self.btn_drawer.isChecked():
+            self.btn_drawer.setChecked(True)
+        self._apply_highlight(); self.refresh()
+
+    def _combo_changed(self, _):
+        self._apply_highlight(); self.refresh()
+
+    def _apply_highlight(self):
+        on = self.btn_drawer.isChecked() and self.chk_glow.isChecked()
+        self.view.highlight(self.combo.currentData() if on else None)
+
+    def update_details(self, ctx):
+        self.ctx = ctx
+        self._place_hint()
+        if self.btn_drawer.isChecked():
+            self.refresh()
+
+    def refresh(self):
+        if self.ctx is not None:
+            self.details.setText(details_html(self.combo.currentData(), self.ctx))
+
+
+# ---------------------------------------------------------------------------
+# Ventana principal
+# ---------------------------------------------------------------------------
+DEFAULTS = dict(indoor=30.0, outdoor=35.0, setpoint=24.0, hz=60.0, fan_out=70.0, fan_in=70.0, eev=55.0)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Simulador Mini Split Inverter · Escuela de Refrigeración del Perú")
+        if os.path.exists(resource_path("logo_erp.ico")):
+            self.setWindowIcon(QIcon(resource_path("logo_erp.ico")))
+        elif os.path.exists(resource_path("logo_erp.png")):
+            self.setWindowIcon(QIcon(resource_path("logo_erp.png")))
+        self.ref = DEFAULT_REF
+        self.resize(1420, 900)
+        self.__dict__.update(DEFAULTS)
+        self.running = True
+        self.integral = 0.0
+        self.history = {k: deque(maxlen=240) for k in ("t", "temp", "hz", "power", "cap", "pl", "ph")}
+        self.sim_time = 0.0
+        self.energy_kwh = 0.0
+        self.ref_marks = []
+
+        root = QWidget(); self.setCentralWidget(root)
+        main = QVBoxLayout(root); main.setContentsMargins(0, 0, 0, 6)
+        band = QFrame(); band.setObjectName("erpBand")
+        band.setStyleSheet(f"#erpBand{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+                           f"stop:0 {ERP_AZUL},stop:1 #0b2a4b);border-bottom:3px solid {ERP_CELESTE};}}"
+                           "#erpBand QLabel{background:transparent;}")
+        header = QHBoxLayout(band); header.setContentsMargins(14, 8, 16, 8); header.setSpacing(12)
+        logo = QLabel()
+        pix = QPixmap(resource_path("logo_erp.png"))
+        if not pix.isNull():
+            logo.setPixmap(pix.scaled(58, 58, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            logo.setText("ERP"); logo.setStyleSheet("font-size:22px;font-weight:800;color:white")
+        header.addWidget(logo)
+        names = QVBoxLayout(); names.setSpacing(0)
+        school = QLabel("ESCUELA DE REFRIGERACIÓN DEL PERÚ")
+        school.setStyleSheet("color:#9fd4f5;font-size:11px;font-weight:700;letter-spacing:2px")
+        title = QLabel("Simulador Mini Split Inverter  ·  Ciclo frigorífico 3D")
+        title.setStyleSheet("font-size:22px;font-weight:700;color:#ffffff")
+        names.addWidget(school); names.addWidget(title)
+        header.addLayout(names); header.addStretch()
+        self.ref_badge = QLabel()
+        self.ref_badge.setStyleSheet(f"background:{ERP_CELESTE};color:white;font-weight:800;font-size:15px;"
+                                     "padding:5px 12px;border-radius:5px")
+        header.addWidget(self.ref_badge)
+        self.status = QLabel("simulación educativa")
+        self.status.setStyleSheet("color:#bfe3fa;font-size:12px")
+        header.addWidget(self.status)
+        main.addWidget(band)
+
+        splitter = QSplitter(Qt.Horizontal); main.addWidget(splitter, 1)
+        splitter.setContentsMargins(8, 0, 8, 0)
+        controls = QWidget(); controls.setMinimumWidth(340)
+        cl = QVBoxLayout(controls)
+        cl.addWidget(self._refrigerant_box())
+        cl.addWidget(self._control_box())
+        cl.addWidget(self._measurement_box())
+        self.diag = QLabel(""); self.diag.setWordWrap(True)
+        dbox = QGroupBox("DIAGNÓSTICO"); QVBoxLayout(dbox).addWidget(self.diag)
+        cl.addWidget(dbox)
+        cl.addStretch()
+        buttons = QHBoxLayout()
+        self.run_btn = QPushButton("⏸ Pausar")
+        self.reset_btn = QPushButton("Reiniciar")
+        self.run_btn.clicked.connect(self.toggle_run); self.reset_btn.clicked.connect(self.reset)
+        buttons.addWidget(self.run_btn); buttons.addWidget(self.reset_btn); cl.addLayout(buttons)
+        splitter.addWidget(controls)
+
+        right = QTabWidget()
+        self.scene = Scene3DPanel(); self.view = self.scene.view; right.addTab(self.scene, "Vista 3D")
+        self.graph = pg.GraphicsLayoutWidget()
+        self.plot_temp = self.graph.addPlot(title="Temperatura ambiente y consigna · °C")
+        self.plot_temp.addLegend(offset=(10, 5))
+        self.curve_temp = self.plot_temp.plot(pen=pg.mkPen("#ffb347", width=2), name="Ambiente")
+        self.curve_set = self.plot_temp.plot(pen=pg.mkPen("#4fc3f7", width=2, style=Qt.DashLine), name="Consigna")
+        self.graph.nextRow()
+        self.plot_power = self.graph.addPlot(title="Potencia eléctrica y capacidad · kW")
+        self.plot_power.addLegend(offset=(10, 5))
+        self.curve_power = self.plot_power.plot(pen=pg.mkPen("#81c784", width=2), name="Potencia")
+        self.curve_cap = self.plot_power.plot(pen=pg.mkPen("#4dd0e1", width=2), name="Capacidad")
+        self.graph.nextRow()
+        self.plot_pressure = self.graph.addPlot(title="Presiones · bar abs")
+        self.plot_pressure.addLegend(offset=(10, 5))
+        self.curve_low = self.plot_pressure.plot(pen=pg.mkPen("#42a5f5", width=2), name="Baja")
+        self.curve_high = self.plot_pressure.plot(pen=pg.mkPen("#ef5350", width=2), name="Alta")
+        for p in (self.plot_temp, self.plot_power, self.plot_pressure):
+            p.setLabel("bottom", "tiempo simulado (min)"); p.showGrid(x=True, y=True, alpha=0.2)
+        right.addTab(self.graph, "Tendencias")
+        splitter.addWidget(right); splitter.setSizes([360, 1060])
+
+        self.timer = QTimer(); self.timer.timeout.connect(self.update_sim); self.timer.start(TICK_MS)
+        # Animación 3D fluida (~33 fps), independiente del paso de simulación.
+        self.anim = QTimer(); self.anim.timeout.connect(lambda: self.view.tick(ANIM_MS/1000)); self.anim.start(ANIM_MS)
+        self.update_sim()
+
+    # ---- refrigerante ----
+    def _refrigerant_box(self):
+        box = QGroupBox("REFRIGERANTE")
+        g = QGridLayout(box)
+        self.ref_combo = QComboBox()
+        for key, R in REFRIGERANTES.items():
+            self.ref_combo.addItem(f"{R['nombre']}   ·   {R['seguridad']}", key)
+        self.ref_combo.setToolTip("Cada opción simula un equipo de fábrica para ese refrigerante "
+                                  "(misma capacidad nominal, ~12 000 BTU/h).")
+        self.ref_info = QLabel(); self.ref_info.setWordWrap(True)
+        self.ref_info.setStyleSheet("color:#a9c2d3;font-size:11px")
+        g.addWidget(QLabel("Equipo para"), 0, 0); g.addWidget(self.ref_combo, 0, 1)
+        g.addWidget(self.ref_info, 1, 0, 1, 2)
+        self.ref_combo.currentIndexChanged.connect(self._ref_changed)
+        self._ref_changed()
+        return box
+
+    def _ref_changed(self, *_):
+        old = self.ref
+        self.ref = self.ref_combo.currentData() or DEFAULT_REF
+        R = ref_info(self.ref)
+        self.ref_info.setText(
+            f"PCG {R['gwp']} · carga ≈ {R['carga_kg']:.2f} kg · aceite {R['aceite']} · "
+            f"compresor {R['desplazamiento']:.0f} cm³/rev")
+        self.ref_badge.setText(R["nombre"])
+        if old != self.ref and hasattr(self, "plot_temp"):
+            # Marca vertical en las tendencias para comparar antes / después del cambio.
+            for p in (self.plot_temp, self.plot_power, self.plot_pressure):
+                line = pg.InfiniteLine(pos=self.sim_time/60, angle=90, movable=False,
+                                       pen=pg.mkPen(ERP_CELESTE, width=1, style=Qt.DashLine),
+                                       label=R["nombre"], labelOpts=dict(position=0.92, color="#9fd4f5"))
+                p.addItem(line); self.ref_marks.append((p, line))
+
+    # ---- controles ----
+    def _control_box(self):
+        box = QGroupBox("CONDICIONES Y MANDOS")
+        g = QGridLayout(box)
+        self.spin_indoor = self._spin(10, 40, self.indoor, 0.5)
+        self.spin_outdoor = self._spin(15, 48, self.outdoor, 0.5)
+        self.spin_set = self._spin(16, 30, self.setpoint, 0.5)
+        for row, (name, w) in enumerate([("Temperatura interior", self.spin_indoor),
+                                          ("Temperatura exterior", self.spin_outdoor),
+                                          ("Consigna", self.spin_set)]):
+            g.addWidget(QLabel(name), row, 0); g.addWidget(w, row, 1, 1, 2)
+        self.sliders = {}
+        specs = [("hz", "Compresor (Hz)", 20, 120), ("fan_out", "Vent. exterior (%)", 20, 100),
+                 ("fan_in", "Vent. interior (%)", 20, 100), ("eev", "Válvula EEV (%)", 10, 100)]
+        for row, (key, name, lo, hi) in enumerate(specs, 3):
+            sl = QSlider(Qt.Horizontal); sl.setRange(lo, hi); sl.setValue(int(getattr(self, key)))
+            val = QLabel(str(int(getattr(self, key)))); val.setMinimumWidth(32)
+            sl.valueChanged.connect(lambda v, k=key, lab=val: (setattr(self, k, float(v)), lab.setText(str(v))))
+            g.addWidget(QLabel(name), row, 0); g.addWidget(sl, row, 1); g.addWidget(val, row, 2)
+            self.sliders[key] = (sl, val)
+        self.auto = QComboBox(); self.auto.addItems(["Automático Inverter", "Manual"])
+        self.auto.currentIndexChanged.connect(self._mode_changed)
+        g.addWidget(QLabel("Control"), 7, 0); g.addWidget(self.auto, 7, 1, 1, 2)
+        self.spin_indoor.valueChanged.connect(lambda v: setattr(self, "indoor", v))
+        self.spin_outdoor.valueChanged.connect(lambda v: setattr(self, "outdoor", v))
+        self.spin_set.valueChanged.connect(lambda v: setattr(self, "setpoint", v))
+        self._mode_changed()
+        return box
+
+    def _mode_changed(self):
+        auto = self.auto.currentIndex() == 0
+        self.sliders["hz"][0].setEnabled(not auto)
+        if not auto:
+            self.running = True
+
+    def _spin(self, lo, hi, val, step):
+        w = QDoubleSpinBox(); w.setRange(lo, hi); w.setDecimals(1)
+        w.setValue(val); w.setSingleStep(step); w.setSuffix(" °C")
+        return w
+
+    def _measurement_box(self):
+        box = QGroupBox("MEDICIONES EN VIVO")
+        g = QGridLayout(box)
+        self.values = {}
+        self.fields = [("Presión baja", "pl"), ("Presión alta", "ph"),
+                       ("Evaporación", "tev"), ("Condensación", "tcond"),
+                       ("Succión", "ts"), ("Descarga", "td"),
+                       ("Sobrecalentamiento", "sh"), ("Subenfriamiento", "sc"),
+                       ("Caudal másico", "mdot"), ("Capacidad estimada", "cap"),
+                       ("Potencia estimada", "power"), ("COP estimado", "cop"),
+                       ("Energía acumulada", "energy")]
+        for i, (label, key) in enumerate(self.fields):
+            g.addWidget(QLabel(label), i, 0)
+            v = QLabel("--"); v.setStyleSheet("font-weight:700;color:#8fd3ff")
+            self.values[key] = v; g.addWidget(v, i, 1)
+        return box
+
+    def toggle_run(self):
+        if self.timer.isActive():
+            self.timer.stop(); self.anim.stop(); self.run_btn.setText("▶ Continuar")
+        else:
+            self.timer.start(TICK_MS); self.anim.start(ANIM_MS); self.run_btn.setText("⏸ Pausar")
+
+    def reset(self):
+        self.__dict__.update(DEFAULTS)
+        self.running = True
+        self.integral = 0.0
+        self.auto.setCurrentIndex(0)
+        self.spin_indoor.setValue(self.indoor); self.spin_outdoor.setValue(self.outdoor)
+        self.spin_set.setValue(self.setpoint)
+        for key, (sl, _) in self.sliders.items():
+            sl.setValue(int(DEFAULTS[key]))
+        for q in self.history.values():
+            q.clear()
+        for p, line in self.ref_marks:
+            p.removeItem(line)
+        self.ref_marks = []
+        self.sim_time = 0.0; self.energy_kwh = 0.0
+
+    # ---- bucle de simulación ----
+    def update_sim(self):
+        if self.auto.currentIndex() == 0:
+            err = self.indoor - self.setpoint
+            # Paro/arranque por histéresis (termostato) + modulación proporcional de frecuencia.
+            if self.running and err < -HYST:
+                self.running = False
+                self.integral = 0.0
+            elif not self.running and err > HYST:
+                self.running = True
+            if self.running:
+                # PI: el término integral elimina el error permanente respecto a la consigna.
+                self.integral = max(-15.0, min(30.0, self.integral + err*0.15))
+                target = max(25.0, min(110.0, 30.0 + err*12.0 + self.integral))
+                self.hz += (target - self.hz)*0.15
+            sl, lab = self.sliders["hz"]
+            sl.blockSignals(True); sl.setValue(round(self.hz)); sl.blockSignals(False)
+            lab.setText(str(round(self.hz)) if self.running else "OFF")
+
+        st = refrigerant_state(self.indoor, self.outdoor, self.hz, self.fan_out,
+                               self.fan_in, self.eev, self.running, ref=self.ref)
+        # Balance térmico de la habitación (kW -> K por paso simulado).
+        q_gain = ROOM_UA*(self.outdoor - self.indoor) + ROOM_INTERNAL
+        q_cool = st["capacity"]*SENSIBLE_RATIO*(0.6 + 0.4*self.fan_in/100)
+        self.indoor += (q_gain - q_cool)*SIM_DT/ROOM_C
+        self.indoor = max(10.0, min(40.0, self.indoor))
+        self.spin_indoor.blockSignals(True); self.spin_indoor.setValue(self.indoor); self.spin_indoor.blockSignals(False)
+
+        self.sim_time += SIM_DT
+        self.energy_kwh += st["power"]*SIM_DT/3600
+
+        pg_low, pg_high = st["p_low"]-P_ATM, st["p_high"]-P_ATM
+        text = {
+            "pl": f"{st['p_low']:.2f} bar abs · {pg_low*14.504:.0f} psig",
+            "ph": f"{st['p_high']:.2f} bar abs · {pg_high*14.504:.0f} psig",
+            "tev": f"{st['tev']:.1f} °C", "tcond": f"{st['tcond']:.1f} °C",
+            "ts": f"{st['t_suction']:.1f} °C", "td": f"{st['t_dis']:.1f} °C",
+            "sh": f"{st['sh']:.1f} K", "sc": f"{st['sc']:.1f} K",
+            "mdot": f"{st['mdot']*1000:.1f} g/s", "cap": f"{st['capacity']:.2f} kW",
+            "power": f"{st['power']:.2f} kW", "cop": f"{st['cop']:.2f}",
+            "energy": f"{self.energy_kwh:.3f} kWh",
+        }
+        for k, v in text.items():
+            self.values[k].setText(v)
+        self.status.setText(f"{st['source']} · t sim = {self.sim_time/60:.1f} min · ×{SIM_DT*1000/TICK_MS:.0f}")
+        self.diag.setText(diagnose(st))
+
+        h = self.history
+        h["t"].append(self.sim_time/60); h["temp"].append(self.indoor); h["hz"].append(self.hz if self.running else 0)
+        h["power"].append(st["power"]); h["cap"].append(st["capacity"])
+        h["pl"].append(st["p_low"]); h["ph"].append(st["p_high"])
+        t = list(h["t"])
+        self.curve_temp.setData(t, list(h["temp"]))
+        self.curve_set.setData(t, [self.setpoint]*len(t))
+        self.curve_power.setData(t, list(h["power"])); self.curve_cap.setData(t, list(h["cap"]))
+        self.curve_low.setData(t, list(h["pl"])); self.curve_high.setData(t, list(h["ph"]))
+        self.scene.update_details(dict(
+            st=st, hz=self.hz, auto=self.auto.currentIndex() == 0, fan_in=self.fan_in,
+            fan_out=self.fan_out, eev=self.eev, indoor=self.indoor, outdoor=self.outdoor,
+            setpoint=self.setpoint, integral=self.integral, q_gain=q_gain, q_cool=q_cool,
+            energy=self.energy_kwh, sim_time=self.sim_time, ref=self.ref))
+        self.view.set_state(st=st, hz=self.hz, running=st["running"], fan_in=self.fan_in,
+                            fan_out=self.fan_out, eev=self.eev, indoor=self.indoor,
+                            outdoor=self.outdoor, setpoint=self.setpoint)
+
+
+STYLE = """
+      QMainWindow,QWidget { background:#11253b; color:#e8f1f5; }
+      QGroupBox { border:1px solid #2f557a; border-radius:7px; margin-top:10px; padding:9px; font-weight:600; }
+      QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; color:#7cc6f2; }
+      QPushButton { background:#1b6fa8; border:0; border-radius:5px; padding:8px; color:white; }
+      QPushButton:hover { background:#2190d0; }
+      QPushButton:checked { background:#2190d0; }
+      QDoubleSpinBox,QComboBox { background:#1a3550; border:1px solid #3f6a90; padding:5px; }
+      QTabWidget::pane { border:1px solid #2f557a; }
+      QTabBar::tab { background:#1a3550; padding:9px 18px; }
+      QTabBar::tab:selected { background:#2190d0; }
+    """
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    w = MainWindow(); w.show()
+    if not COOLPROP_OK:
+        QMessageBox.information(w, "Modo de propiedades",
+            "CoolProp no está disponible. Se ejecuta con un modelo aproximado didáctico.\n"
+            "Instala requirements.txt para activar las propiedades exactas de R-410A y R-32.")
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

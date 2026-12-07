@@ -18,6 +18,12 @@
    *"¿Deseas actualizar ahora?"*. Si se acepta, se descarga, se instala y se vuelve a abrir solo.
    Sin internet no muestra nada y funciona normal.
    Para desactivar el aviso en una PC: variable de entorno `ERP_ACTUALIZAR=0`.
+4. **Si no aparece el aviso**: pulsar **⟳ Actualizar** (arriba a la derecha). Dice si ya está al día o
+   *por qué* no pudo revisar (sin internet, red que bloquea GitHub, certificado no reconocido...).
+   La red del aula debe permitir `github.com` y `release-assets.githubusercontent.com`.
+   Cada revisión queda anotada en `%LOCALAPPDATA%\SimuladorMiniSplitERP\actualizacion.log`.
+   Las PCs que tienen la v1.6.0 o la v1.7.0 no traen este botón: si no ven el aviso, instalar a mano una
+   vez la versión nueva desde *Releases*; de ahí en adelante ya se puede revisar con el botón.
 
 ## Publicar una versión (para que llegue a las aulas)
 1. Hacer y probar los cambios (`pruebas\test_modelo.py` → `TODO OK`, y las capturas).
@@ -35,6 +41,15 @@
 
 Los commits sin etiqueta **no** llegan a las aulas: solo se publica lo que se etiqueta.
 Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 instalado arma también el instalador).
+
+## Novedades de la v1.7.1
+- **Aviso de actualización más robusto** (`actualizador.py`): además de los certificados de Windows usa
+  los de `certifi` (nuevo en `requirements.txt`). En PCs de aula que casi no navegan, Windows puede no
+  tener descargado el certificado raíz de GitHub; el navegador lo baja solo, pero el ejecutable no, y la
+  revisión fallaba sin decir nada. Espera hasta 15 s (antes 6) y reintenta una vez.
+- Botón **⟳ Actualizar** en el encabezado: revisa a pedido y siempre informa el resultado o el motivo del fallo.
+- Registro de cada revisión en `%LOCALAPPDATA%\SimuladorMiniSplitERP\actualizacion.log`.
+- El texto de estado del encabezado va en dos líneas y sin repetir el gas (ya está en el distintivo).
 
 ## Novedades de la v1.7
 - **Pestañas en el panel izquierdo**: **Simulador** (informativo: condiciones, mediciones y diagnóstico con el

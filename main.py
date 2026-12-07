@@ -1013,6 +1013,12 @@ class MainWindow(QMainWindow):
         self.status = QLabel("simulación educativa")
         self.status.setStyleSheet("color:#bfe3fa;font-size:12px")
         header.addWidget(self.status)
+        self.btn_actualizar = QPushButton("⟳  Actualizar"); self.btn_actualizar.setFixedHeight(30)
+        self.btn_actualizar.setToolTip("Buscar actualizaciones: revisa en internet si hay una versión nueva del simulador")
+        self.btn_actualizar.setStyleSheet("QPushButton{background:transparent;border:1px solid #2190d0;"
+                                          "border-radius:5px;font-size:12px;padding:4px 10px;color:#cfe8f7}"
+                                          "QPushButton:hover{background:#2190d0;color:white}")
+        header.addWidget(self.btn_actualizar)
         main.addWidget(band)
 
         splitter = QSplitter(Qt.Horizontal); main.addWidget(splitter, 1)
@@ -1073,6 +1079,7 @@ class MainWindow(QMainWindow):
         self.update_sim()
         # Aviso de actualización (solo en el .exe instalado; sin internet no muestra nada).
         self.actualizador = Actualizador(self)
+        self.btn_actualizar.clicked.connect(self.actualizador.revisar_ahora)
         QTimer.singleShot(3000, self.actualizador.revisar)
 
     # ---- refrigerante ----
@@ -1356,7 +1363,9 @@ class MainWindow(QMainWindow):
         }
         for k, v in text.items():
             self.values[k].setText(v)
-        self.status.setText(f"{st['source']} · t sim = {self.sim_time/60:.1f} min · ×{SIM_DT*1000/TICK_MS:.0f}")
+        # El gas ya está en el distintivo de al lado: aquí solo la fuente y el tiempo simulado.
+        self.status.setText(f"{'CoolProp' if COOLPROP_OK else 'Modelo aproximado'}<br>"
+                            f"t sim {self.sim_time/60:.1f} min · ×{SIM_DT*1000/TICK_MS:.0f}")
         txt = diagnose(st, sano)
         self.diag.setText(txt)
         if falla and not self.oculta:

@@ -24,6 +24,8 @@ Lo usan alumnos y docentes en PCs de aula Windows 10/11 (4 GB RAM, gráficos int
   seguridad, aceite, límites de descarga y coeficientes del modelo de respaldo sin CoolProp).
   Cada gas representa un equipo de fábrica de la misma capacidad, no un cambio de gas.
 - `equipos.py` — fichas HTML en vivo del panel "☰ Equipos" (`EQUIPOS`, `details_html`).
+- `fallas.py` — 8 fallas didácticas (`FALLAS`, `efectos`) del panel "Fallas · Docente".
+- `instrumentos.py` — manifold dibujado (manómetros psig + °C de saturación, pinzas).
 - `logo_erp.png` / `logo_erp.ico` — logo del encabezado e ícono (se cargan con `resource_path`).
 - `version.py` (versión y repo de Releases), `actualizador.py` (aviso y descarga de actualizaciones,
   solo en el .exe), `construir.py` (PyInstaller + Inno Setup), `instalador.iss`,
@@ -53,5 +55,5 @@ Lo usan alumnos y docentes en PCs de aula Windows 10/11 (4 GB RAM, gráficos int
 ## Relación con otros proyectos
 - El PMV web "Taller Digital ERP / ERP SimLab" (repo `erp-simlab`, React + TypeScript) portó su motor
   desde este modelo. Cambios de física o fichas hechos aquí deben anotarse en el README para replicarlos allá.
-- Pendientes conocidos: fallas (8 del PMV), modos Aprender/Practicar/Evaluar, instrumentos dibujados,
+- Pendientes conocidos: modos Aprender/Practicar/Evaluar,
   unificar el control inverter con el especialista, validar valores en el taller.

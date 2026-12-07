@@ -1,4 +1,4 @@
-# Simulador Mini Split Inverter — Escuela de Refrigeración del Perú (v1.6)
+# Simulador Mini Split Inverter — Escuela de Refrigeración del Perú (v1.7)
 
 > En pantalla no se muestra número de versión ni créditos personales: solo la marca ERP.
 
@@ -20,7 +20,7 @@
    Para desactivar el aviso en una PC: variable de entorno `ERP_ACTUALIZAR=0`.
 
 ## Publicar una versión (para que llegue a las aulas)
-1. Hacer y probar los cambios (`pruebas	est_modelo.py` → `TODO OK`, y las capturas).
+1. Hacer y probar los cambios (`pruebas\test_modelo.py` → `TODO OK`, y las capturas).
 2. Subir el número en **`version.py`** (ej.: `1.6.0` → `1.6.1` para correcciones, `1.7.0` para novedades).
 3. Commit, crear la etiqueta igual a la versión con una `v` delante y subir ambos:
    ```
@@ -35,6 +35,49 @@
 
 Los commits sin etiqueta **no** llegan a las aulas: solo se publica lo que se etiqueta.
 Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 instalado arma también el instalador).
+
+## Novedades de la v1.7
+- **Panel "Fallas · Docente"** (izquierda, debajo de *Condiciones y mandos*; datos en `fallas.py`).
+  Ocho fallas con **intensidad** del 10 al 100 %:
+  falta de carga, exceso de carga, condensador sucio, filtro del evaporador sucio, EEV trabada casi
+  cerrada, ventilador exterior lento, compresor ineficiente y obstrucción en la línea de líquido.
+  - **Ocultar (modo práctica)**: el alumno no ve la falla (desaparecen el aviso del encabezado y las notas
+    de las fichas); elige su diagnóstico y pulsa **Comprobar**. **Falla al azar** elige falla
+    (o ninguna) e intensidad y la oculta. **Mostrar falla** la revela. *Reiniciar* deja el equipo sano.
+  - El **diagnóstico** compara con **el mismo equipo sano en las mismas condiciones** (como la tabla
+    del fabricante): p. ej. *"Baja ↓ 16 psig · SH ↑ 10 K · SC ↓ 3 K · Descarga ↑ 12 K · Capacidad ↓ 15 %"*.
+  - Con la falla visible, las fichas del equipo afectado muestran causa y qué se mide.
+- **Manifold dibujado** sobre la vista 3D (casilla *Manómetros*): manómetro de baja (0–400 psig) y de
+  alta (0–800 psig) con aguja y **escala interior de °C de saturación del gas elegido**, y **pinzas** en
+  succión y línea de líquido con el cálculo de SH y SC paso a paso (`instrumentos.py`).
+- Física: `refrigerant_state(..., falla, intensidad)`. **Sin falla los valores de referencia no cambian.**
+  El mensaje de SH alto ahora dice *"EEV muy cerrada, falta de carga o restricción"* (antes: "abrir EEV").
+- `pruebas/test_modelo.py` comprueba que cada falla mueva baja, alta, SH, SC, descarga, capacidad y
+  potencia en el sentido correcto con ambos gases. `pruebas/captura.py` acepta una falla:
+  `captura.py R410A condensador 8 condensador_sucio [oculta]`.
+
+### Para replicar en el PMV web (erp-simlab)
+Efecto de cada falla con intensidad *k* (0–1), sumado a las correlaciones del modelo antes de los
+límites (evaporación −12…15 °C, condensación ≤ 70 °C, SH 0,5–30 K, SC 0,5–16 K):
+
+| Falla | ΔT evap | ΔT cond | ΔSH | ΔSC | Otros |
+|---|---|---|---|---|---|
+| Falta de carga | −6 k | −2,5 k | +14 k | −4,5 k | |
+| Exceso de carga | +1,5 k | +7 k | −3,5 k | +7 k | |
+| Condensador sucio | +0,8 k | +12 k | | −1 k | |
+| Filtro sucio | −9 k | | −3 k | | aire interior × (1 − 0,65 k) |
+| EEV trabada | −5 k | | +9 k | +4 k | apertura fija 55 − 40 k % (no responde al mando) |
+| Ventilador ext. lento | | +4 k | | | aire exterior × (1 − 0,75 k) |
+| Compresor ineficiente | +4 k | −5 k | | | η vol × (1 − 0,5 k), η isen × (1 − 0,45 k) |
+| Obstrucción línea líquido | −6 k | −0,5 k | +12 k | +5 k | |
+
+### Valores a validar en el taller (v1.7)
+- Las magnitudes de la tabla anterior son **didácticas**: buscan el patrón de síntomas que se enseña
+  (qué sube y qué baja), no son datos de servicio de un fabricante. Con R-410A al 70 % dan, por ejemplo:
+  falta de carga 108 / 375 psig y SH 15 K; condensador sucio alta 478 psig; filtro sucio baja 96 psig
+  y evaporación −1 °C. Que el especialista confirme si los cambios son realistas para cada intensidad.
+- Umbrales del diagnóstico frente al equipo sano: baja 7 psig, alta 18 psig, SH 2,5 K, SC 2 K,
+  descarga 5 K, capacidad y potencia 7 %.
 
 ## Novedades de la v1.6
 - **Instalador para aulas y actualización automática** (`version.py`, `actualizador.py`, `construir.py`,

@@ -6,6 +6,7 @@ con R-410A o R-32 (los límites que dependen del gas se leen de refrigerantes.py
 """
 
 from refrigerantes import REFRIGERANTES, info as ref_info, psat_fallback
+from fallas import FALLAS
 
 try:
     from CoolProp.CoolProp import PropsSI
@@ -80,12 +81,34 @@ def _air(ctx):
     return v_in, v_out, t_in_out, t_out_out, latent, water
 
 
+# Fichas donde se explica cada falla simulada (solo si el docente no la ocultó).
+FALLA_EN = {
+    "falta_carga": ("refrigerante", "tuberias", "evaporador"),
+    "exceso_carga": ("refrigerante", "condensador"),
+    "condensador_sucio": ("condensador",),
+    "filtro_sucio": ("evaporador", "vent_int"),
+    "eev_trabada": ("eev",),
+    "vent_ext_lento": ("vent_ext", "condensador"),
+    "compresor_ineficiente": ("compresor",),
+    "obstruccion_liquido": ("tuberias", "eev"),
+}
+
+
+def _falla_html(key, ctx):
+    falla = ctx.get("falla")
+    if not falla or key not in FALLA_EN.get(falla, ()):
+        return ""
+    F = FALLAS[falla]
+    return (_badge(WARN, "FALLA SIMULADA: " + F["nombre"].upper())
+            + _p(F["causa"]) + _p(f"<b>Qué se mide:</b> {F['sintomas']}"))
+
+
 def details_html(key, ctx):
     name = EQUIPOS[key][0]
     st = ctx["st"]
     on = st["running"]
     f = globals()["_" + key]
-    body = f(ctx, st, on)
+    body = _falla_html(key, ctx) + f(ctx, st, on)
     return (f"<div style='font-size:12px'>"
             f"<p style='margin:0;font-size:16px;font-weight:700;color:#ffffff'>{name}</p>{body}</div>")
 

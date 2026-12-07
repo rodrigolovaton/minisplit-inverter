@@ -1,10 +1,15 @@
 """
 Mini Split Inverter - Simulador didáctico y técnico · Escuela de Refrigeración del Perú
-(versión interna 1.6, definida en version.py; en pantalla no se muestra número de versión)
+(versión interna 1.7, definida en version.py; en pantalla no se muestra número de versión)
 Ciclo 3D, controles inverter, mediciones y tendencias.
 Refrigerante seleccionable: R-410A o R-32 (ver refrigerantes.py).
 Las propiedades se calculan con CoolProp cuando está instalado.
 El modo de respaldo es aproximado y se identifica en la interfaz.
+
+Cambios v1.7:
+- Panel "Fallas · Docente": 8 fallas con intensidad, modo práctica oculto, falla al azar y
+  comprobación del diagnóstico del alumno (fallas.py). Diagnóstico frente al equipo sano.
+- Manifold dibujado con manómetros de baja y alta (psig y °C de saturación) y pinzas (instrumentos.py).
 
 Cambios v1.6:
 - Carcasas redondeadas con sombreado, etiquetas 3D sin superponerse, panel de mandos con desplazamiento.
@@ -43,7 +48,7 @@ Cambios v1.2 (respecto a v1.1):
   rango de temperatura interior coherente, valores visibles junto a los deslizadores.
 - Panel de diagnóstico: alerta por descarga alta, sobrecalentamiento bajo/alto, alta presión.
 """
-import sys, os, math
+import sys, os, math, random
 from collections import deque
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPropertyAnimation, QEasingCurve
@@ -60,6 +65,8 @@ import numpy as np
 
 from actualizador import Actualizador
 from equipos import EQUIPOS, details_html
+from fallas import FALLAS, efectos as efectos_falla, nombre as nombre_falla
+from instrumentos import Manifold
 from refrigerantes import REFRIGERANTES, DEFAULT_REF, info as ref_info, psat_fallback
 
 
@@ -103,11 +110,20 @@ def _source(ref):
     return f"CoolProp · {ref_info(ref)['nombre']}" if COOLPROP_OK else f"Modelo aproximado · {ref_info(ref)['nombre']}"
 
 
-def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, ref=DEFAULT_REF):
-    """Modelo cuasi-estacionario del ciclo. Devuelve presiones en bar absolutos."""
+def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, ref=DEFAULT_REF,
+                      falla=None, intensidad=0.0):
+    """Modelo cuasi-estacionario del ciclo. Devuelve presiones en bar absolutos.
+    falla / intensidad (0-1): falla didáctica activa (ver fallas.py)."""
     R = ref_info(ref)
     fluid = R["coolprop"]
     disp = R["desplazamiento"]
+    # Falla: cambia lo que "ve" el ciclo (aire real por los serpentines, apertura real de la EEV...).
+    fx = efectos_falla(falla, intensidad)
+    fan_out *= fx["k_fan_out"]; fan_in *= fx["k_fan_in"]
+    if fx["eev_fija"] is not None:
+        eev = fx["eev_fija"]
+    extra = dict(falla=falla if falla and intensidad > 0 else None, intensidad=intensidad,
+                 fan_out_ef=fan_out, fan_in_ef=fan_in, eev_ef=eev)
     if not running or hz <= 0:
         # Compresor parado: presiones se igualan hacia la temperatura exterior.
         p_eq = PropsSI("P", "T", outdoor+273.15, "Q", 1, fluid)/1e5 if COOLPROP_OK else psat_fallback(outdoor, ref)
@@ -117,7 +133,7 @@ def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, r
                     capacity=0.0, power=0.01 + FAN_POWER_KW*fan_in/100*0.4, cop=0.0,
                     running=False, power_comp=0.0, power_fans=0.01 + FAN_POWER_KW*fan_in/100*0.4,
                     q_cond=0.0, ratio=1.0, eta_v=0.0, rho_s=0.0, x4=0.0,
-                    h1=0.0, h2=0.0, h3=0.0, h4=0.0, ref=ref, source=_source(ref))
+                    h1=0.0, h2=0.0, h3=0.0, h4=0.0, ref=ref, source=_source(ref), **extra)
 
     hz = max(20.0, min(120.0, hz))
     # Las temperaturas de evaporación y condensación las fijan los intercambiadores y el aire,
@@ -126,16 +142,16 @@ def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, r
     # Temperatura de evaporación: sube con aire interior caliente y más ventilación interior,
     # baja con más frecuencia del compresor (más succión) y con EEV más cerrada.
     tev = 6.0 + (indoor-27.0)*0.45 - (hz-60.0)*0.09 + (eev-55.0)*0.05 + (fan_in-70.0)*0.03
-    tev = max(-8.0, min(15.0, tev))
+    tev = max(-12.0, min(15.0, tev + fx["dtev"]))
     # Condensación: aire exterior + salto que crece con la frecuencia y baja con el ventilador.
     tcond = outdoor + 8.0 + (hz-60.0)*0.10 + (100.0-fan_out)*0.10
-    tcond = max(outdoor+3.0, min(68.0, tcond))
+    tcond = max(outdoor+3.0, min(70.0, tcond + fx["dtcond"]))
     # EEV más cerrada -> más sobrecalentamiento; más Hz con la misma apertura -> más SH.
     sh = 5.0 + (55.0-eev)*0.18 + (hz-60.0)*0.04
-    sh = max(0.5, min(25.0, sh))
+    sh = max(0.5, min(30.0, sh + fx["dsh"]))
     # Subenfriamiento: más alto con buen ventilador exterior y EEV más cerrada (líquido retenido).
     sc = 3.0 + fan_out*0.02 + (55.0-eev)*0.04
-    sc = max(0.5, min(12.0, sc))
+    sc = max(0.5, min(16.0, sc + fx["dsc"]))
     rps = hz  # se asume 1 Hz eléctrico = 1 rev/s (motor 2 polos equivalente)
 
     if COOLPROP_OK:
@@ -147,14 +163,14 @@ def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, r
             s1 = PropsSI("S", "T", t_suction+273.15, "P", p_low, fluid)
             rho_s = PropsSI("D", "T", t_suction+273.15, "P", p_low, fluid)
             h2s = PropsSI("H", "P", p_high, "S", s1, fluid)
-            h2 = h1 + (h2s-h1)/ETA_ISEN
+            h2 = h1 + (h2s-h1)/(ETA_ISEN*fx["k_isen"])
             t_dis = PropsSI("T", "P", p_high, "H", h2, fluid) - 273.15
             t_liq = tcond - sc
             h3 = PropsSI("H", "T", t_liq+273.15, "P", p_high, fluid)
             h4 = h3                                                         # expansión isoentálpica
             # Eficiencia volumétrica cae con la relación de compresión.
             ratio = p_high/p_low
-            eta_v = max(0.5, ETA_VOL - 0.025*(ratio-3.0))
+            eta_v = max(0.5, ETA_VOL - 0.025*(ratio-3.0))*fx["k_etav"]
             mdot = disp*1e-6*rps*rho_s*eta_v                                # kg/s
             capacity = mdot*(h1-h4)/1000                                    # kW
             power_comp = mdot*(h2-h1)/1000/ETA_MOTOR
@@ -172,7 +188,7 @@ def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, r
                         power_comp=power_comp, power_fans=power_fans,
                         q_cond=mdot*(h2-h3)/1000, ratio=ratio, eta_v=eta_v, rho_s=rho_s, x4=x4,
                         h1=h1/1000, h2=h2/1000, h3=h3/1000, h4=h4/1000,
-                        ref=ref, source=_source(ref))
+                        ref=ref, source=_source(ref), **extra)
         except Exception:
             pass
 
@@ -187,13 +203,14 @@ def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, r
     t_dis = t_suction + a + b*(ratio-1.0) + c*sh
     lift = tcond - tev
     rho_s = R["rho_k"]*p_low*284.0/(t_suction+273.15)
-    eta_v = max(0.5, ETA_VOL - 0.025*(ratio-3.0))
+    eta_v = max(0.5, ETA_VOL - 0.025*(ratio-3.0))*fx["k_etav"]
+    t_dis += (1.0/fx["k_isen"] - 1.0)*(t_dis - t_suction)
     mdot = disp*1e-6*rps*rho_s*eta_v
     a, b, c, d = R["dh"]
     dh_evap = a + b*(t_liq-40.0) + c*sh + d*tev                     # kJ/kg
     capacity = mdot*dh_evap
     cop = R["cop_k"]*(tev+273.15)/max(lift, 5.0)
-    power_comp = capacity/cop/ETA_MOTOR
+    power_comp = capacity/cop/ETA_MOTOR/fx["k_isen"]
     power_fans = FAN_POWER_KW*(fan_in+fan_out)/200
     power = power_comp + power_fans
     h3 = R["h_liq"][0] + R["h_liq"][1]*t_liq; h4 = h3; h1 = h4 + dh_evap
@@ -207,22 +224,47 @@ def refrigerant_state(indoor, outdoor, hz, fan_out, fan_in, eev, running=True, r
                 power=power, cop=capacity/power, running=True,
                 power_comp=power_comp, power_fans=power_fans,
                 q_cond=capacity+power_comp*ETA_MOTOR, ratio=ratio, eta_v=eta_v, rho_s=rho_s,
-                x4=x4, h1=h1, h2=h2, h3=h3, h4=h4, ref=ref, source=_source(ref))
+                x4=x4, h1=h1, h2=h2, h3=h3, h4=h4, ref=ref, source=_source(ref), **extra)
 
 
-def diagnose(st):
-    """Mensajes didácticos según el estado del ciclo (límites según el refrigerante)."""
+def comparar(st, sano):
+    """Síntomas medidos frente al mismo equipo sano en las mismas condiciones
+    (lo que el técnico compara con la tabla del fabricante). Lista de (texto, sube)."""
+    if not (st["running"] and sano and sano["running"]):
+        return []
+    psig = lambda b: (b-P_ATM)*14.504
+    out = []
+    for nombre, dif, umbral, unidad in (
+            ("Baja", psig(st["p_low"])-psig(sano["p_low"]), 7, "psig"),
+            ("Alta", psig(st["p_high"])-psig(sano["p_high"]), 18, "psig"),
+            ("SH", st["sh"]-sano["sh"], 2.5, "K"),
+            ("SC", st["sc"]-sano["sc"], 2.0, "K"),
+            ("Descarga", st["t_dis"]-sano["t_dis"], 5, "K"),
+            ("Capacidad", (st["capacity"]/sano["capacity"]-1)*100, 7, "%"),
+            ("Potencia", (st["power"]/sano["power"]-1)*100, 7, "%")):
+        if abs(dif) >= umbral:
+            out.append((f"{nombre} {'↑' if dif > 0 else '↓'} {abs(dif):.0f} {unidad}", dif > 0))
+    return out
+
+
+def diagnose(st, sano=None):
+    """Mensajes didácticos según el estado del ciclo (límites según el refrigerante).
+    Con `sano` (mismo equipo sin falla y en las mismas condiciones) agrega los síntomas."""
     if not st["running"]:
         return "Compresor detenido (consigna alcanzada). Presiones igualándose."
     R = ref_info(st.get("ref", DEFAULT_REF))
     msgs = []
+    sint = comparar(st, sano)
+    if sint:
+        msgs.append("Frente al equipo sano: " + " · ".join(t for t, _ in sint))
     if st["t_dis"] > R["descarga_alarma"]:
         msgs.append(f"⚠ Temperatura de descarga alta (>{R['descarga_alarma']:.0f} °C con {R['nombre']}): "
                     "riesgo para el aceite.")
     if st["sh"] < 2:
         msgs.append("⚠ Sobrecalentamiento bajo (<2 K): riesgo de retorno de líquido.")
     elif st["sh"] > 12:
-        msgs.append("⚠ Sobrecalentamiento alto (>12 K): evaporador subalimentado, abrir EEV.")
+        msgs.append("⚠ Sobrecalentamiento alto (>12 K): evaporador subalimentado "
+                    "(EEV muy cerrada, falta de carga o restricción).")
     if st["p_high"] > 40:
         msgs.append("⚠ Alta presión elevada (>40 bar abs): revisar ventilador/condensador.")
     if st["tev"] < 0:
@@ -798,6 +840,10 @@ class Scene3DPanel(QWidget):
         bx.clicked.connect(lambda: self.casing.setValue(0)); br.clicked.connect(lambda: self.casing.setValue(100))
         self.casing.valueChanged.connect(self.view.set_casing)
         bar.addWidget(bx); bar.addWidget(self.casing); bar.addWidget(br)
+        bar.addSpacing(16)
+        self.chk_manifold = QCheckBox("Manómetros"); self.chk_manifold.setChecked(True)
+        self.chk_manifold.setToolTip("Manifold de servicio y termómetros de pinza conectados al equipo")
+        bar.addWidget(self.chk_manifold)
         bar.addStretch()
         self.btn_drawer = QPushButton("☰  Equipos"); self.btn_drawer.setFixedHeight(28)
         self.btn_drawer.setCheckable(True); self.btn_drawer.toggled.connect(self.toggle_drawer)
@@ -826,6 +872,8 @@ class Scene3DPanel(QWidget):
         hint.setStyleSheet("background:rgba(10,20,30,160);color:#9fc0d3;font-size:11px;"
                            "padding:4px 8px;border-radius:4px")
         hint.adjustSize(); self._hint = hint
+        self.manifold = Manifold(self.view)
+        self.chk_manifold.toggled.connect(lambda v: (self.manifold.setVisible(v), self._place_hint()))
         self.view.picked.connect(self.show_equipment)
 
     def _build_drawer(self):
@@ -864,7 +912,13 @@ class Scene3DPanel(QWidget):
         self._place_hint()
 
     def _place_hint(self):
-        self._hint.move(12, max(0, self.view.height() - self._hint.height() - 10))
+        # Manifold abajo a la izquierda: a la derecha están las etiquetas de descarga, EEV y líquido.
+        m = self.manifold
+        m.set_escala(self.view.width()/1350)
+        m.move(10, max(0, self.view.height() - m.height() - 10))
+        x = m.width() + 20 if m.isVisible() else 12
+        self._hint.move(x, max(0, self.view.height() - self._hint.height() - 10))
+        self._hint.setVisible(x + self._hint.width() + 10 < self.view.width())
 
     def toggle_drawer(self, open_):
         self.anim.stop()
@@ -892,6 +946,7 @@ class Scene3DPanel(QWidget):
 
     def update_details(self, ctx):
         self.ctx = ctx
+        self.manifold.set_data(ctx["st"])
         self._place_hint()
         if self.btn_drawer.isChecked():
             self.refresh()
@@ -924,6 +979,7 @@ class MainWindow(QMainWindow):
         self.sim_time = 0.0
         self.energy_kwh = 0.0
         self.ref_marks = []
+        self.falla, self.intensidad, self.oculta = None, 0.7, False
 
         root = QWidget(); self.setCentralWidget(root)
         main = QVBoxLayout(root); main.setContentsMargins(0, 0, 0, 6)
@@ -950,6 +1006,10 @@ class MainWindow(QMainWindow):
         self.ref_badge.setStyleSheet(f"background:{ERP_CELESTE};color:white;font-weight:800;font-size:15px;"
                                      "padding:5px 12px;border-radius:5px")
         header.addWidget(self.ref_badge)
+        self.falla_badge = QLabel(); self.falla_badge.hide()
+        self.falla_badge.setStyleSheet("background:#ffc24b;color:#08131c;font-weight:800;font-size:13px;"
+                                       "padding:5px 10px;border-radius:5px")
+        header.addWidget(self.falla_badge)
         self.status = QLabel("simulación educativa")
         self.status.setStyleSheet("color:#bfe3fa;font-size:12px")
         header.addWidget(self.status)
@@ -961,6 +1021,7 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(controls); cl.setContentsMargins(4, 4, 10, 4)
         cl.addWidget(self._refrigerant_box())
         cl.addWidget(self._control_box())
+        cl.addWidget(self._fault_box())
         cl.addWidget(self._measurement_box())
         self.diag = QLabel(""); self.diag.setWordWrap(True)
         dbox = QGroupBox("DIAGNÓSTICO"); QVBoxLayout(dbox).addWidget(self.diag)
@@ -1081,6 +1142,89 @@ class MainWindow(QMainWindow):
         w.setValue(val); w.setSingleStep(step); w.setSuffix(" °C")
         return w
 
+    # ---- fallas (panel del docente) ----
+    def _fault_box(self):
+        box = QGroupBox("FALLAS · DOCENTE")
+        v = QVBoxLayout(box); v.setSpacing(6)
+        # Controles del docente (se esconden en modo práctica)
+        self.falla_ctrl = QWidget(); g = QGridLayout(self.falla_ctrl); g.setContentsMargins(0, 0, 0, 0)
+        self.falla_combo = QComboBox(); self.falla_combo.addItem("Sin falla", None)
+        for key, F in FALLAS.items():
+            self.falla_combo.addItem(F["nombre"], key)
+        self.falla_slider = QSlider(Qt.Horizontal); self.falla_slider.setRange(10, 100)
+        self.falla_slider.setValue(int(self.intensidad*100))
+        self.falla_val = QLabel(f"{self.falla_slider.value()} %"); self.falla_val.setMinimumWidth(38)
+        g.addWidget(QLabel("Falla"), 0, 0); g.addWidget(self.falla_combo, 0, 1, 1, 2)
+        g.addWidget(QLabel("Intensidad"), 1, 0); g.addWidget(self.falla_slider, 1, 1); g.addWidget(self.falla_val, 1, 2)
+        self.falla_info = QLabel(); self.falla_info.setWordWrap(True)
+        self.falla_info.setStyleSheet("color:#ffd88a;font-size:11px")
+        g.addWidget(self.falla_info, 2, 0, 1, 3)
+        v.addWidget(self.falla_ctrl)
+        fila = QHBoxLayout()
+        self.chk_oculta = QCheckBox("Ocultar (modo práctica)")
+        self.chk_oculta.setToolTip("El alumno no ve qué falla está activa: debe medir y diagnosticar.")
+        azar = QPushButton("🎲 Falla al azar"); azar.setToolTip("Elige una falla e intensidad al azar y la oculta")
+        fila.addWidget(self.chk_oculta); fila.addStretch(); fila.addWidget(azar)
+        v.addLayout(fila)
+        # Práctica del alumno
+        self.practica = QWidget(); gp = QGridLayout(self.practica); gp.setContentsMargins(0, 4, 0, 0)
+        aviso = QLabel("Hay una falla oculta (o ninguna). Usa los manómetros, las pinzas y la comparación "
+                       "con el equipo sano del diagnóstico.")
+        aviso.setWordWrap(True); aviso.setStyleSheet("color:#9fd4f5;font-size:11px")
+        self.resp_combo = QComboBox(); self.resp_combo.addItem("Sin falla", None)
+        for key, F in FALLAS.items():
+            self.resp_combo.addItem(F["nombre"], key)
+        comprobar = QPushButton("Comprobar"); revelar = QPushButton("Mostrar falla")
+        self.resp_lbl = QLabel(); self.resp_lbl.setWordWrap(True)
+        gp.addWidget(aviso, 0, 0, 1, 2)
+        gp.addWidget(QLabel("Tu diagnóstico"), 1, 0); gp.addWidget(self.resp_combo, 1, 1)
+        bt = QHBoxLayout(); bt.addWidget(comprobar); bt.addWidget(revelar)
+        gp.addLayout(bt, 2, 0, 1, 2); gp.addWidget(self.resp_lbl, 3, 0, 1, 2)
+        v.addWidget(self.practica)
+
+        self.falla_combo.currentIndexChanged.connect(self._falla_changed)
+        self.falla_slider.valueChanged.connect(self._falla_changed)
+        self.chk_oculta.toggled.connect(self._falla_changed)
+        azar.clicked.connect(self._falla_azar)
+        comprobar.clicked.connect(self._comprobar)
+        revelar.clicked.connect(lambda: self.chk_oculta.setChecked(False))
+        self._falla_changed()
+        return box
+
+    def _falla_changed(self, *_):
+        self.falla = self.falla_combo.currentData()
+        self.intensidad = self.falla_slider.value()/100
+        self.oculta = self.chk_oculta.isChecked()
+        self.falla_val.setText(f"{self.falla_slider.value()} %")
+        self.falla_slider.setEnabled(self.falla is not None)
+        if self.falla:
+            F = FALLAS[self.falla]
+            self.falla_info.setText(f"<b>Causa:</b> {F['causa']}<br><b>Síntomas esperados:</b> {F['sintomas']}")
+        else:
+            self.falla_info.setText("Equipo sano. Elige una falla para que el alumno la diagnostique.")
+        self.falla_ctrl.setVisible(not self.oculta)
+        self.practica.setVisible(self.oculta)
+        self.resp_lbl.setText("")
+        visible = bool(self.falla) and not self.oculta
+        self.falla_badge.setVisible(visible)
+        if visible:
+            self.falla_badge.setText(f"⚠ FALLA: {nombre_falla(self.falla)}")
+
+    def _falla_azar(self):
+        claves = [None] + list(FALLAS)
+        self.chk_oculta.setChecked(True)
+        self.falla_combo.setCurrentIndex(claves.index(random.choice(claves)))
+        self.falla_slider.setValue(random.randint(5, 10)*10)
+        self.resp_combo.setCurrentIndex(0)
+
+    def _comprobar(self):
+        if self.resp_combo.currentData() == self.falla:
+            self.resp_lbl.setText("<span style='color:#5fd38d;font-weight:700'>✔ Correcto.</span> "
+                                  "Pulsa «Mostrar falla» para ver la causa y los síntomas.")
+        else:
+            self.resp_lbl.setText("<span style='color:#ff6b5b;font-weight:700'>✘ No es esa.</span> "
+                                  "Compara baja, alta, SH y SC con el equipo sano.")
+
     def _measurement_box(self):
         box = QGroupBox("MEDICIONES EN VIVO")
         g = QGridLayout(box)
@@ -1119,6 +1263,7 @@ class MainWindow(QMainWindow):
             p.removeItem(line)
         self.ref_marks = []
         self.sim_time = 0.0; self.energy_kwh = 0.0
+        self.chk_oculta.setChecked(False); self.falla_combo.setCurrentIndex(0); self.falla_slider.setValue(70)
 
     # ---- bucle de simulación ----
     def update_sim(self):
@@ -1139,11 +1284,13 @@ class MainWindow(QMainWindow):
             sl.blockSignals(True); sl.setValue(round(self.hz)); sl.blockSignals(False)
             lab.setText(str(round(self.hz)) if self.running else "OFF")
 
-        st = refrigerant_state(self.indoor, self.outdoor, self.hz, self.fan_out,
-                               self.fan_in, self.eev, self.running, ref=self.ref)
+        args = (self.indoor, self.outdoor, self.hz, self.fan_out, self.fan_in, self.eev, self.running)
+        st = refrigerant_state(*args, ref=self.ref, falla=self.falla, intensidad=self.intensidad)
+        # Mismo equipo sano en las mismas condiciones: referencia para leer los síntomas.
+        sano = refrigerant_state(*args, ref=self.ref) if self.falla else st
         # Balance térmico de la habitación (kW -> K por paso simulado).
         q_gain = ROOM_UA*(self.outdoor - self.indoor) + ROOM_INTERNAL
-        q_cool = st["capacity"]*SENSIBLE_RATIO*(0.6 + 0.4*self.fan_in/100)
+        q_cool = st["capacity"]*SENSIBLE_RATIO*(0.6 + 0.4*st["fan_in_ef"]/100)
         self.indoor += (q_gain - q_cool)*SIM_DT/ROOM_C
         self.indoor = max(10.0, min(40.0, self.indoor))
         self.spin_indoor.blockSignals(True); self.spin_indoor.setValue(self.indoor); self.spin_indoor.blockSignals(False)
@@ -1165,7 +1312,10 @@ class MainWindow(QMainWindow):
         for k, v in text.items():
             self.values[k].setText(v)
         self.status.setText(f"{st['source']} · t sim = {self.sim_time/60:.1f} min · ×{SIM_DT*1000/TICK_MS:.0f}")
-        self.diag.setText(diagnose(st))
+        txt = diagnose(st, sano)
+        if self.falla and not self.oculta:
+            txt = f"Falla simulada: {nombre_falla(self.falla)} ({self.intensidad*100:.0f} %).\n" + txt
+        self.diag.setText(txt)
 
         h = self.history
         h["t"].append(self.sim_time/60); h["temp"].append(self.indoor); h["hz"].append(self.hz if self.running else 0)
@@ -1177,12 +1327,12 @@ class MainWindow(QMainWindow):
         self.curve_power.setData(t, list(h["power"])); self.curve_cap.setData(t, list(h["cap"]))
         self.curve_low.setData(t, list(h["pl"])); self.curve_high.setData(t, list(h["ph"]))
         self.scene.update_details(dict(
-            st=st, hz=self.hz, auto=self.auto.currentIndex() == 0, fan_in=self.fan_in,
-            fan_out=self.fan_out, eev=self.eev, indoor=self.indoor, outdoor=self.outdoor,
+            st=st, hz=self.hz, auto=self.auto.currentIndex() == 0, fan_in=st["fan_in_ef"],
+            fan_out=st["fan_out_ef"], eev=self.eev, falla=None if self.oculta else self.falla, indoor=self.indoor, outdoor=self.outdoor,
             setpoint=self.setpoint, integral=self.integral, q_gain=q_gain, q_cool=q_cool,
             energy=self.energy_kwh, sim_time=self.sim_time, ref=self.ref))
-        self.view.set_state(st=st, hz=self.hz, running=st["running"], fan_in=self.fan_in,
-                            fan_out=self.fan_out, eev=self.eev, indoor=self.indoor,
+        self.view.set_state(st=st, hz=self.hz, running=st["running"], fan_in=st["fan_in_ef"],
+                            fan_out=st["fan_out_ef"], eev=self.eev, indoor=self.indoor,
                             outdoor=self.outdoor, setpoint=self.setpoint)
 
 

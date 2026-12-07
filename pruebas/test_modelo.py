@@ -65,5 +65,39 @@ for ref, esperado in REFERENCIA.items():
             except Exception as e:  # pragma: no cover
                 fallos += 1; print(f"  MAL ficha '{clave}': {e!r}")
 
+# Fallas: cada una debe mover las mediciones en el sentido que se enseña en el taller.
+# (+1 sube, -1 baja frente al equipo sano en las mismas condiciones)
+SINTOMAS = {
+    "falta_carga":           dict(p_low=-1, p_high=-1, sh=+1, sc=-1, t_dis=+1, capacity=-1),
+    "exceso_carga":          dict(p_high=+1, sc=+1, sh=-1, power=+1, cop=-1),
+    "condensador_sucio":     dict(p_high=+1, t_dis=+1, power=+1, cop=-1),
+    "filtro_sucio":          dict(p_low=-1, tev=-1, sh=-1, capacity=-1),
+    "eev_trabada":           dict(p_low=-1, sh=+1, sc=+1, t_dis=+1),
+    "vent_ext_lento":        dict(p_high=+1, t_dis=+1, power=+1, capacity=-1),
+    "compresor_ineficiente": dict(p_low=+1, p_high=-1, capacity=-1, t_dis=+1),
+    "obstruccion_liquido":   dict(p_low=-1, sh=+1, sc=+1),
+}
+print("\nFallas (intensidad 70 %):")
+for ref in REFERENCIA:
+    sano = m.refrigerant_state(27, 35, 60, 70, 70, 55, ref=ref)
+    for falla, esperado in SINTOMAS.items():
+        st = m.refrigerant_state(27, 35, 60, 70, 70, 55, ref=ref, falla=falla, intensidad=0.7)
+        malos = [k for k, signo in esperado.items() if (st[k] - sano[k])*signo <= 0]
+        if malos:
+            fallos += 1
+        print(f"  {'OK ' if not malos else 'MAL'} {ref:5s} {falla:22s}" + (f" no cumple: {malos}" if malos else ""))
+        if m.diagnose(st, sano).startswith("✔"):
+            fallos += 1; print("      MAL el diagnóstico no muestra síntomas")
+        ctx = dict(st=st, hz=60, auto=True, fan_in=st["fan_in_ef"], fan_out=st["fan_out_ef"], eev=55,
+                   indoor=27, outdoor=35, setpoint=24, integral=0, q_gain=1.3, q_cool=2.0, energy=0.1,
+                   sim_time=60, ref=ref, falla=falla)
+        for clave in E.EQUIPOS:
+            try:
+                E.details_html(clave, ctx)
+            except Exception as e:  # pragma: no cover
+                fallos += 1; print(f"      MAL ficha '{clave}': {e!r}")
+    if not m.diagnose(sano, sano).startswith("✔"):
+        fallos += 1; print("  MAL el equipo sano no da diagnóstico normal")
+
 print("\n" + ("TODO OK" if fallos == 0 else f"{fallos} FALLO(S)"))
 sys.exit(1 if fallos else 0)

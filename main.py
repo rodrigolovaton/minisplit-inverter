@@ -7,7 +7,7 @@ Las propiedades se calculan con CoolProp cuando está instalado.
 El modo de respaldo es aproximado y se identifica en la interfaz.
 
 Cambios v1.7:
-- Panel "Fallas · Docente": 8 fallas con intensidad, modo práctica oculto, falla al azar y
+- Panel "Práctica de diagnóstico": 8 fallas con intensidad, falla oculta al alumno, falla al azar y
   comprobación del diagnóstico del alumno (fallas.py). Diagnóstico frente al equipo sano.
 - Manifold dibujado con manómetros de baja y alta (psig y °C de saturación) y pinzas (instrumentos.py).
 
@@ -1141,11 +1141,11 @@ class MainWindow(QMainWindow):
         w.setValue(val); w.setSingleStep(step); w.setSuffix(" °C")
         return w
 
-    # ---- fallas (panel del docente) ----
+    # ---- práctica de diagnóstico (fallas simuladas) ----
     def _fault_box(self):
-        box = QGroupBox("FALLAS · DOCENTE")
+        box = QGroupBox("PRÁCTICA DE DIAGNÓSTICO")
         v = QVBoxLayout(box); v.setSpacing(6)
-        # Controles del docente (se esconden en modo práctica)
+        # Controles del docente (se esconden al ocultar la falla)
         self.falla_ctrl = QWidget(); g = QGridLayout(self.falla_ctrl); g.setContentsMargins(0, 0, 0, 0)
         self.falla_combo = QComboBox(); self.falla_combo.addItem("Sin falla", None)
         for key, F in FALLAS.items():
@@ -1160,7 +1160,7 @@ class MainWindow(QMainWindow):
         g.addWidget(self.falla_info, 2, 0, 1, 3)
         v.addWidget(self.falla_ctrl)
         fila = QHBoxLayout()
-        self.chk_oculta = QCheckBox("Ocultar (modo práctica)")
+        self.chk_oculta = QCheckBox("Ocultar la falla al alumno")
         self.chk_oculta.setToolTip("El alumno no ve qué falla está activa: debe medir y diagnosticar.")
         azar = QPushButton("🎲 Falla al azar"); azar.setToolTip("Elige una falla e intensidad al azar y la oculta")
         fila.addWidget(self.chk_oculta); fila.addStretch(); fila.addWidget(azar)

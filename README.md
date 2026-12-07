@@ -37,11 +37,11 @@ Los commits sin etiqueta **no** llegan a las aulas: solo se publica lo que se et
 Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 instalado arma también el instalador).
 
 ## Novedades de la v1.7
-- **Panel "Fallas · Docente"** (izquierda, debajo de *Condiciones y mandos*; datos en `fallas.py`).
+- **Panel "Práctica de diagnóstico"** (izquierda, debajo de *Condiciones y mandos*; datos en `fallas.py`).
   Ocho fallas con **intensidad** del 10 al 100 %:
   falta de carga, exceso de carga, condensador sucio, filtro del evaporador sucio, EEV trabada casi
   cerrada, ventilador exterior lento, compresor ineficiente y obstrucción en la línea de líquido.
-  - **Ocultar (modo práctica)**: el alumno no ve la falla (desaparecen el aviso del encabezado y las notas
+  - **Ocultar la falla al alumno**: el alumno no ve la falla (desaparecen el aviso del encabezado y las notas
     de las fichas); elige su diagnóstico y pulsa **Comprobar**. **Falla al azar** elige falla
     (o ninguna) e intensidad y la oculta. **Mostrar falla** la revela. *Reiniciar* deja el equipo sano.
   - El **diagnóstico** compara con **el mismo equipo sano en las mismas condiciones** (como la tabla

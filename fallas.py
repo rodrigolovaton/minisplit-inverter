@@ -1,5 +1,5 @@
 """
-Fallas didácticas del mini split (panel del docente).
+Fallas didácticas del mini split (panel "Práctica de diagnóstico").
 
 Cada falla tiene una intensidad de 0 a 1 y modifica el modelo del ciclo con desplazamientos
 en evaporación, condensación, sobrecalentamiento y subenfriamiento, o cambiando el aire o el

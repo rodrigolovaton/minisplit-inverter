@@ -840,10 +840,6 @@ class Scene3DPanel(QWidget):
         bx.clicked.connect(lambda: self.casing.setValue(0)); br.clicked.connect(lambda: self.casing.setValue(100))
         self.casing.valueChanged.connect(self.view.set_casing)
         bar.addWidget(bx); bar.addWidget(self.casing); bar.addWidget(br)
-        bar.addSpacing(16)
-        self.chk_manifold = QCheckBox("Manómetros"); self.chk_manifold.setChecked(True)
-        self.chk_manifold.setToolTip("Manifold de servicio y termómetros de pinza conectados al equipo")
-        bar.addWidget(self.chk_manifold)
         bar.addStretch()
         self.btn_drawer = QPushButton("☰  Equipos"); self.btn_drawer.setFixedHeight(28)
         self.btn_drawer.setCheckable(True); self.btn_drawer.toggled.connect(self.toggle_drawer)
@@ -872,8 +868,8 @@ class Scene3DPanel(QWidget):
         hint.setStyleSheet("background:rgba(10,20,30,160);color:#9fc0d3;font-size:11px;"
                            "padding:4px 8px;border-radius:4px")
         hint.adjustSize(); self._hint = hint
-        self.manifold = Manifold(self.view)
-        self.chk_manifold.toggled.connect(lambda v: (self.manifold.setVisible(v), self._place_hint()))
+        self.manifold = Manifold(self.view)      # empieza cerrado: solo la barra con las presiones
+        self.manifold.cambio.connect(self._place_hint)
         self.view.picked.connect(self.show_equipment)
 
     def _build_drawer(self):
@@ -916,8 +912,11 @@ class Scene3DPanel(QWidget):
         m = self.manifold
         m.set_escala(self.view.width()/1350)
         m.move(10, max(0, self.view.height() - m.height() - 10))
-        x = m.width() + 20 if m.isVisible() else 12
-        self._hint.move(x, max(0, self.view.height() - self._hint.height() - 10))
+        if m.abierto:   # la ayuda va a la derecha del manifold abierto, o encima de la barra cerrada
+            x, y = m.width() + 20, self.view.height() - self._hint.height() - 10
+        else:
+            x, y = 12, m.y() - self._hint.height() - 6
+        self._hint.move(x, max(0, y))
         self._hint.setVisible(x + self._hint.width() + 10 < self.view.width())
 
     def toggle_drawer(self, open_):

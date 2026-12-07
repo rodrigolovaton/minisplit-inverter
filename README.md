@@ -47,7 +47,8 @@ Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 in
   - El **diagnóstico** compara con **el mismo equipo sano en las mismas condiciones** (como la tabla
     del fabricante): p. ej. *"Baja ↓ 16 psig · SH ↑ 10 K · SC ↓ 3 K · Descarga ↑ 12 K · Capacidad ↓ 15 %"*.
   - Con la falla visible, las fichas del equipo afectado muestran causa y qué se mide.
-- **Manifold dibujado** sobre la vista 3D (casilla *Manómetros*): manómetro de baja (0–400 psig) y de
+- **Manifold dibujado** abajo a la izquierda de la vista 3D, **plegable**: empieza cerrado (solo una barra
+  con baja y alta en psig) y se abre o cierra con un clic en su barra de título. Trae manómetro de baja (0–400 psig) y de
   alta (0–800 psig) con aguja y **escala interior de °C de saturación del gas elegido**, y **pinzas** en
   succión y línea de líquido con el cálculo de SH y SC paso a paso (`instrumentos.py`).
 - Física: `refrigerant_state(..., falla, intensidad)`. **Sin falla los valores de referencia no cambian.**

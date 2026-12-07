@@ -5,7 +5,7 @@ Es lo que el alumno "conecta" al equipo para diagnosticar.
 """
 import math
 
-from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal
 from PySide6.QtGui import QPainter, QPen, QColor, QFont, QBrush, QPainterPath, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
@@ -43,25 +43,56 @@ def psig_sat(t_c, ref, lado):
 
 
 class Manifold(QWidget):
-    """Manifold de servicio dibujado con QPainter (se superpone a la vista 3D)."""
+    """Manifold de servicio dibujado con QPainter (se superpone a la vista 3D).
+    Plegable: clic en la barra de título lo abre o lo cierra. Cerrado queda solo la barra
+    con las dos presiones, para no tapar la vista 3D."""
     ANCHO, ALTO = 430, 268          # tamaño de diseño; se dibuja escalado con set_escala()
+    ANCHO_CERRADO, BARRA = 360, 28
+    cambio = Signal()               # cambió de tamaño (abrir/cerrar): la vista lo reubica
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.k = 1.0
-        self.setFixedSize(self.ANCHO, self.ALTO)
+        self.abierto = False
         self.ref = None
         self.data = None
         self._tsat_cache = {}
+        self.setMouseTracking(True)
+        self.setToolTip("Clic en la barra para abrir o cerrar el manifold")
+        self._tamano()
+
+    def _tamano(self):
+        w, h = (self.ANCHO, self.ALTO) if self.abierto else (self.ANCHO_CERRADO, self.BARRA)
+        self.setFixedSize(int(w*self.k), int(h*self.k))
+        self.update()
+        self.cambio.emit()
+
+    def set_abierto(self, abierto):
+        if abierto != self.abierto:
+            self.abierto = abierto
+            self._tamano()
 
     def set_escala(self, k):
         """Achica el instrumento en pantallas chicas (PCs de aula de 1366 × 768)."""
         k = round(max(0.8, min(1.0, k)), 2)
         if k != self.k:
             self.k = k
-            self.setFixedSize(int(self.ANCHO*k), int(self.ALTO*k))
-            self.update()
+            self._tamano()
+
+    # Clic en la barra = abrir/cerrar; el resto del clic pasa a la vista 3D (girar, elegir equipo).
+    def _en_barra(self, ev):
+        return ev.position().y() <= self.BARRA*self.k
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self._en_barra(ev):
+            self.set_abierto(not self.abierto)
+            ev.accept()
+        else:
+            ev.ignore()
+
+    def mouseMoveEvent(self, ev):
+        self.setCursor(Qt.PointingHandCursor if self._en_barra(ev) else Qt.ArrowCursor)
+        ev.ignore()
 
     def set_data(self, st):
         self.ref = st.get("ref")
@@ -85,23 +116,34 @@ class Manifold(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.scale(self.k, self.k)
-        w, h = self.ANCHO, self.ALTO
+        w, h = (self.ANCHO, self.ALTO) if self.abierto else (self.ANCHO_CERRADO, self.BARRA)
+        d = self.data
         # Cuerpo del manifold
         p.setPen(QPen(QColor("#3d5a6e"), 1))
         p.setBrush(QColor(10, 20, 30, 215))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 8, 8)
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 6, 6)
+        # Barra de título (clic para abrir / cerrar)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(33, 144, 208, 70))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, self.BARRA - 2), 5, 5)
         p.setPen(QColor("#8fd3ff"))
-        f = QFont(); f.setPixelSize(11); f.setBold(True); p.setFont(f)
-        nombre = ref_info(self.ref)["nombre"]
-        p.drawText(QRectF(10, 4, w - 20, 16), Qt.AlignLeft, "MANIFOLD DE SERVICIO")
-        p.setPen(QColor("#9fc0d3"))
-        p.drawText(QRectF(10, 4, w - 20, 16), Qt.AlignRight, f"escala interior: °C de saturación {nombre}")
-        d = self.data
+        f = QFont(); f.setPixelSize(12); f.setBold(True); p.setFont(f)
+        barra = QRectF(10, 0, w - 20, self.BARRA)
+        p.drawText(barra, Qt.AlignLeft | Qt.AlignVCenter,
+                   ("▾" if self.abierto else "▸") + "  MANIFOLD DE SERVICIO")
+        if not self.abierto:
+            p.setPen(QColor("#ffffff"))
+            p.drawText(barra, Qt.AlignRight | Qt.AlignVCenter,
+                       f"Baja {d['baja']:.0f} · Alta {d['alta']:.0f} psig")
+            p.end()
+            return
+        p.setPen(QColor("#9fc0d3")); f.setBold(False); f.setPixelSize(10); p.setFont(f)
+        p.drawText(barra, Qt.AlignRight | Qt.AlignVCenter,
+                   f"escala interior: °C de saturación {ref_info(self.ref)['nombre']}   ✕")
         r = 88
-        self._gauge(p, QPointF(w * 0.26, 116), r, "baja", d["baja"], d["tsat_baja"])
-        self._gauge(p, QPointF(w * 0.74, 116), r, "alta", d["alta"], d["tsat_alta"])
+        self._gauge(p, QPointF(w * 0.26, 124), r, "baja", d["baja"], d["tsat_baja"])
+        self._gauge(p, QPointF(w * 0.74, 124), r, "alta", d["alta"], d["tsat_alta"])
         # Termómetros de pinza
-        y = 228
+        y = 230
         sh = d["t_suc"] - d["tsat_baja"]
         sc = d["tsat_alta"] - d["t_liq"]
         self._pinza(p, QRectF(8, y, w / 2 - 12, 34), AZUL, "Pinza succión", d["t_suc"],

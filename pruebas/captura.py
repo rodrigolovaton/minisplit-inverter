@@ -38,7 +38,8 @@ w.show()
 
 QTimer.singleShot(300, lambda: w.ref_combo.setCurrentIndex(max(0, w.ref_combo.findData(ref))))
 if falla:
-    QTimer.singleShot(400, lambda: (w.falla_combo.setCurrentIndex(w.falla_combo.findData(falla)),
+    QTimer.singleShot(400, lambda: (w.modos.setCurrentIndex(1),
+                                    w.falla_combo.setCurrentIndex(w.falla_combo.findData(falla)),
                                     w.chk_oculta.setChecked(oculta)))
 if ficha:
     QTimer.singleShot(600, lambda: w.scene.show_equipment(ficha))

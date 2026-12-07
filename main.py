@@ -979,6 +979,7 @@ class MainWindow(QMainWindow):
         self.energy_kwh = 0.0
         self.ref_marks = []
         self.falla, self.intensidad, self.oculta = None, 0.7, False
+        self.modo_practica = False      # la falla solo se aplica en la pestaña "Práctica de diagnóstico"
 
         root = QWidget(); self.setCentralWidget(root)
         main = QVBoxLayout(root); main.setContentsMargins(0, 0, 0, 6)
@@ -1020,7 +1021,6 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(controls); cl.setContentsMargins(4, 4, 10, 4)
         cl.addWidget(self._refrigerant_box())
         cl.addWidget(self._control_box())
-        cl.addWidget(self._fault_box())
         cl.addWidget(self._measurement_box())
         self.diag = QLabel(""); self.diag.setWordWrap(True)
         dbox = QGroupBox("DIAGNÓSTICO"); QVBoxLayout(dbox).addWidget(self.diag)
@@ -1034,8 +1034,15 @@ class MainWindow(QMainWindow):
         # Panel con desplazamiento: en pantallas bajas (laptops, escala 125 %) los campos ya no se aplastan.
         scroll = QScrollArea(); scroll.setWidget(controls); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setFrameShape(QFrame.NoFrame); scroll.setMinimumWidth(360)
-        splitter.addWidget(scroll)
+        scroll.setFrameShape(QFrame.NoFrame); scroll.setMinimumWidth(350)
+        # Panel izquierdo en dos pestañas: Simulador (informativo, equipo sano) y Práctica de diagnóstico.
+        # La vista 3D y el manifold son los mismos; solo cambia el panel y si hay falla.
+        self.modos = QTabWidget(); self.modos.setObjectName("modos")
+        self.modos.addTab(scroll, "Simulador")
+        self.modos.addTab(self._practice_page(), "Práctica de diagnóstico")
+        self.modos.setMinimumWidth(370)
+        self.modos.currentChanged.connect(self._modo_changed)
+        splitter.addWidget(self.modos)
 
         right = QTabWidget()
         self.scene = Scene3DPanel(); self.view = self.scene.view; right.addTab(self.scene, "Vista 3D")
@@ -1141,11 +1148,24 @@ class MainWindow(QMainWindow):
         w.setValue(val); w.setSingleStep(step); w.setSuffix(" °C")
         return w
 
-    # ---- práctica de diagnóstico (fallas simuladas) ----
-    def _fault_box(self):
-        box = QGroupBox("PRÁCTICA DE DIAGNÓSTICO")
-        v = QVBoxLayout(box); v.setSpacing(6)
-        # Controles del docente (se esconden al ocultar la falla)
+    # ---- pestaña "Práctica de diagnóstico" (fallas simuladas) ----
+    def _practice_page(self):
+        page = QWidget()
+        v = QVBoxLayout(page); v.setContentsMargins(4, 4, 10, 4)
+
+        guia = QGroupBox("CÓMO PRACTICAR")
+        pasos = QLabel(
+            "1. El docente elige una falla (o pulsa <b>🎲 Falla al azar</b>) y la oculta.<br>"
+            "2. El alumno abre el <b>manifold</b> (abajo en la vista 3D) y anota baja, alta, SH y SC.<br>"
+            "3. Compara con el equipo sano en <b>Síntomas medidos</b>.<br>"
+            "4. Elige su diagnóstico y pulsa <b>Comprobar</b>.")
+        pasos.setWordWrap(True); pasos.setStyleSheet("color:#cfe2ee;font-size:12px")
+        QVBoxLayout(guia).addWidget(pasos)
+        v.addWidget(guia)
+
+        # Falla a simular (lo maneja el docente)
+        box = QGroupBox("FALLA A SIMULAR")
+        bv = QVBoxLayout(box); bv.setSpacing(6)
         self.falla_ctrl = QWidget(); g = QGridLayout(self.falla_ctrl); g.setContentsMargins(0, 0, 0, 0)
         self.falla_combo = QComboBox(); self.falla_combo.addItem("Sin falla", None)
         for key, F in FALLAS.items():
@@ -1158,28 +1178,39 @@ class MainWindow(QMainWindow):
         self.falla_info = QLabel(); self.falla_info.setWordWrap(True)
         self.falla_info.setStyleSheet("color:#ffd88a;font-size:11px")
         g.addWidget(self.falla_info, 2, 0, 1, 3)
-        v.addWidget(self.falla_ctrl)
+        bv.addWidget(self.falla_ctrl)
+        self.oculta_lbl = QLabel("🔒 Falla oculta (puede ser ninguna). Pulsa «Mostrar falla» para verla.")
+        self.oculta_lbl.setWordWrap(True); self.oculta_lbl.setStyleSheet("color:#9fd4f5;font-size:12px")
+        bv.addWidget(self.oculta_lbl)
         fila = QHBoxLayout()
         self.chk_oculta = QCheckBox("Ocultar la falla al alumno")
         self.chk_oculta.setToolTip("El alumno no ve qué falla está activa: debe medir y diagnosticar.")
-        azar = QPushButton("🎲 Falla al azar"); azar.setToolTip("Elige una falla e intensidad al azar y la oculta")
+        azar = QPushButton("🎲 Falla al azar"); azar.setToolTip("Elige una falla (o ninguna) e intensidad al azar y la oculta")
         fila.addWidget(self.chk_oculta); fila.addStretch(); fila.addWidget(azar)
-        v.addLayout(fila)
-        # Práctica del alumno
-        self.practica = QWidget(); gp = QGridLayout(self.practica); gp.setContentsMargins(0, 4, 0, 0)
-        aviso = QLabel("Hay una falla oculta (o ninguna). Usa los manómetros, las pinzas y la comparación "
-                       "con el equipo sano del diagnóstico.")
-        aviso.setWordWrap(True); aviso.setStyleSheet("color:#9fd4f5;font-size:11px")
+        bv.addLayout(fila)
+        v.addWidget(box)
+
+        # Respuesta del alumno
+        alumno = QGroupBox("TU DIAGNÓSTICO")
+        gp = QGridLayout(alumno)
         self.resp_combo = QComboBox(); self.resp_combo.addItem("Sin falla", None)
         for key, F in FALLAS.items():
             self.resp_combo.addItem(F["nombre"], key)
         comprobar = QPushButton("Comprobar"); revelar = QPushButton("Mostrar falla")
         self.resp_lbl = QLabel(); self.resp_lbl.setWordWrap(True)
-        gp.addWidget(aviso, 0, 0, 1, 2)
-        gp.addWidget(QLabel("Tu diagnóstico"), 1, 0); gp.addWidget(self.resp_combo, 1, 1)
+        gp.addWidget(QLabel("La falla es"), 0, 0); gp.addWidget(self.resp_combo, 0, 1)
         bt = QHBoxLayout(); bt.addWidget(comprobar); bt.addWidget(revelar)
-        gp.addLayout(bt, 2, 0, 1, 2); gp.addWidget(self.resp_lbl, 3, 0, 1, 2)
-        v.addWidget(self.practica)
+        gp.addLayout(bt, 1, 0, 1, 2); gp.addWidget(self.resp_lbl, 2, 0, 1, 2)
+        v.addWidget(alumno)
+
+        sint = QGroupBox("SÍNTOMAS MEDIDOS")
+        self.diag_prac = QLabel(""); self.diag_prac.setWordWrap(True)
+        QVBoxLayout(sint).addWidget(self.diag_prac)
+        v.addWidget(sint)
+        v.addStretch()
+        sano = QPushButton("↺ Volver al equipo sano")
+        sano.clicked.connect(lambda: (self.chk_oculta.setChecked(False), self.falla_combo.setCurrentIndex(0)))
+        v.addWidget(sano)
 
         self.falla_combo.currentIndexChanged.connect(self._falla_changed)
         self.falla_slider.valueChanged.connect(self._falla_changed)
@@ -1188,7 +1219,24 @@ class MainWindow(QMainWindow):
         comprobar.clicked.connect(self._comprobar)
         revelar.clicked.connect(lambda: self.chk_oculta.setChecked(False))
         self._falla_changed()
-        return box
+
+        scroll = QScrollArea(); scroll.setWidget(page); scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+        return scroll
+
+    def _modo_changed(self, i):
+        self.modo_practica = i == 1
+        # En práctica el manifold se abre solo; al volver al simulador se pliega.
+        self.scene.manifold.set_abierto(self.modo_practica)
+        self._badge_falla()
+        self.update_sim()
+
+    def _badge_falla(self):
+        visible = self.modo_practica and bool(self.falla) and not self.oculta
+        self.falla_badge.setVisible(visible)
+        if visible:
+            self.falla_badge.setText(f"⚠ FALLA: {nombre_falla(self.falla)}")
 
     def _falla_changed(self, *_):
         self.falla = self.falla_combo.currentData()
@@ -1202,12 +1250,9 @@ class MainWindow(QMainWindow):
         else:
             self.falla_info.setText("Equipo sano. Elige una falla para que el alumno la diagnostique.")
         self.falla_ctrl.setVisible(not self.oculta)
-        self.practica.setVisible(self.oculta)
+        self.oculta_lbl.setVisible(self.oculta)
         self.resp_lbl.setText("")
-        visible = bool(self.falla) and not self.oculta
-        self.falla_badge.setVisible(visible)
-        if visible:
-            self.falla_badge.setText(f"⚠ FALLA: {nombre_falla(self.falla)}")
+        self._badge_falla()
 
     def _falla_azar(self):
         claves = [None] + list(FALLAS)
@@ -1284,9 +1329,10 @@ class MainWindow(QMainWindow):
             lab.setText(str(round(self.hz)) if self.running else "OFF")
 
         args = (self.indoor, self.outdoor, self.hz, self.fan_out, self.fan_in, self.eev, self.running)
-        st = refrigerant_state(*args, ref=self.ref, falla=self.falla, intensidad=self.intensidad)
+        falla = self.falla if self.modo_practica else None
+        st = refrigerant_state(*args, ref=self.ref, falla=falla, intensidad=self.intensidad)
         # Mismo equipo sano en las mismas condiciones: referencia para leer los síntomas.
-        sano = refrigerant_state(*args, ref=self.ref) if self.falla else st
+        sano = refrigerant_state(*args, ref=self.ref) if falla else st
         # Balance térmico de la habitación (kW -> K por paso simulado).
         q_gain = ROOM_UA*(self.outdoor - self.indoor) + ROOM_INTERNAL
         q_cool = st["capacity"]*SENSIBLE_RATIO*(0.6 + 0.4*st["fan_in_ef"]/100)
@@ -1312,9 +1358,10 @@ class MainWindow(QMainWindow):
             self.values[k].setText(v)
         self.status.setText(f"{st['source']} · t sim = {self.sim_time/60:.1f} min · ×{SIM_DT*1000/TICK_MS:.0f}")
         txt = diagnose(st, sano)
-        if self.falla and not self.oculta:
-            txt = f"Falla simulada: {nombre_falla(self.falla)} ({self.intensidad*100:.0f} %).\n" + txt
         self.diag.setText(txt)
+        if falla and not self.oculta:
+            txt = f"Falla simulada: {nombre_falla(falla)} ({self.intensidad*100:.0f} %).\n" + txt
+        self.diag_prac.setText(txt)
 
         h = self.history
         h["t"].append(self.sim_time/60); h["temp"].append(self.indoor); h["hz"].append(self.hz if self.running else 0)
@@ -1327,7 +1374,7 @@ class MainWindow(QMainWindow):
         self.curve_low.setData(t, list(h["pl"])); self.curve_high.setData(t, list(h["ph"]))
         self.scene.update_details(dict(
             st=st, hz=self.hz, auto=self.auto.currentIndex() == 0, fan_in=st["fan_in_ef"],
-            fan_out=st["fan_out_ef"], eev=self.eev, falla=None if self.oculta else self.falla, indoor=self.indoor, outdoor=self.outdoor,
+            fan_out=st["fan_out_ef"], eev=self.eev, falla=None if self.oculta else falla, indoor=self.indoor, outdoor=self.outdoor,
             setpoint=self.setpoint, integral=self.integral, q_gain=q_gain, q_cool=q_cool,
             energy=self.energy_kwh, sim_time=self.sim_time, ref=self.ref))
         self.view.set_state(st=st, hz=self.hz, running=st["running"], fan_in=st["fan_in_ef"],
@@ -1352,6 +1399,7 @@ STYLE = """
       QTabWidget::pane { border:1px solid #2f557a; }
       QTabBar::tab { background:#1a3550; padding:9px 18px; }
       QTabBar::tab:selected { background:#2190d0; }
+      #modos QTabBar::tab { padding:9px 14px; font-weight:600; }
     """
 
 

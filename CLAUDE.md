@@ -24,7 +24,7 @@ Lo usan alumnos y docentes en PCs de aula Windows 10/11 (4 GB RAM, gráficos int
   seguridad, aceite, límites de descarga y coeficientes del modelo de respaldo sin CoolProp).
   Cada gas representa un equipo de fábrica de la misma capacidad, no un cambio de gas.
 - `equipos.py` — fichas HTML en vivo del panel "☰ Equipos" (`EQUIPOS`, `details_html`).
-- `fallas.py` — 8 fallas didácticas (`FALLAS`, `efectos`) del panel "Práctica de diagnóstico".
+- `fallas.py` — 8 fallas didácticas (`FALLAS`, `efectos`) de la pestaña "Práctica de diagnóstico" (la falla solo se aplica en esa pestaña).
 - `instrumentos.py` — manifold dibujado (manómetros psig + °C de saturación, pinzas).
 - `logo_erp.png` / `logo_erp.ico` — logo del encabezado e ícono (se cargan con `resource_path`).
 - `version.py` (versión y repo de Releases), `actualizador.py` (aviso y descarga de actualizaciones,

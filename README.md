@@ -37,13 +37,17 @@ Los commits sin etiqueta **no** llegan a las aulas: solo se publica lo que se et
 Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 instalado arma también el instalador).
 
 ## Novedades de la v1.7
-- **Panel "Práctica de diagnóstico"** (izquierda, debajo de *Condiciones y mandos*; datos en `fallas.py`).
+- **Pestañas en el panel izquierdo**: **Simulador** (informativo: condiciones, mediciones y diagnóstico con el
+  equipo sano, como antes) y **Práctica de diagnóstico** (todo lo de fallas). Es la misma ventana, la misma
+  vista 3D y el mismo manifold; la falla **solo se aplica mientras está abierta la pestaña de práctica**
+  (al volver a *Simulador* el equipo queda sano y el manifold se pliega; al entrar a práctica se abre).
+  Datos de las fallas en `fallas.py`.
   Ocho fallas con **intensidad** del 10 al 100 %:
   falta de carga, exceso de carga, condensador sucio, filtro del evaporador sucio, EEV trabada casi
   cerrada, ventilador exterior lento, compresor ineficiente y obstrucción en la línea de líquido.
   - **Ocultar la falla al alumno**: el alumno no ve la falla (desaparecen el aviso del encabezado y las notas
     de las fichas); elige su diagnóstico y pulsa **Comprobar**. **Falla al azar** elige falla
-    (o ninguna) e intensidad y la oculta. **Mostrar falla** la revela. *Reiniciar* deja el equipo sano.
+    (o ninguna) e intensidad y la oculta. **Mostrar falla** la revela. *↺ Volver al equipo sano* o *Reiniciar* quitan la falla.
   - El **diagnóstico** compara con **el mismo equipo sano en las mismas condiciones** (como la tabla
     del fabricante): p. ej. *"Baja ↓ 16 psig · SH ↑ 10 K · SC ↓ 3 K · Descarga ↑ 12 K · Capacidad ↓ 15 %"*.
   - Con la falla visible, las fichas del equipo afectado muestran causa y qué se mide.

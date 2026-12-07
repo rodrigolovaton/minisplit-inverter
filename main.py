@@ -7,7 +7,7 @@ Las propiedades se calculan con CoolProp cuando está instalado.
 El modo de respaldo es aproximado y se identifica en la interfaz.
 
 Cambios v1.7:
-- Panel "Práctica de diagnóstico": 8 fallas con intensidad, falla oculta al alumno, falla al azar y
+- Panel "Práctica de diagnóstico": 8 fallas con intensidad, falla secreta, falla al azar y
   comprobación del diagnóstico del alumno (fallas.py). Diagnóstico frente al equipo sano.
 - Manifold dibujado con manómetros de baja y alta (psig y °C de saturación) y pinzas (instrumentos.py).
 
@@ -1155,7 +1155,7 @@ class MainWindow(QMainWindow):
 
         guia = QGroupBox("CÓMO PRACTICAR")
         pasos = QLabel(
-            "1. El docente elige una falla (o pulsa <b>🎲 Falla al azar</b>) y la oculta.<br>"
+            "1. El docente elige una falla (o pulsa <b>🎲 Falla al azar</b>) y marca <b>Falla secreta</b>.<br>"
             "2. El alumno abre el <b>manifold</b> (abajo en la vista 3D) y anota baja, alta, SH y SC.<br>"
             "3. Compara con el equipo sano en <b>Síntomas medidos</b>.<br>"
             "4. Elige su diagnóstico y pulsa <b>Comprobar</b>.")
@@ -1179,13 +1179,13 @@ class MainWindow(QMainWindow):
         self.falla_info.setStyleSheet("color:#ffd88a;font-size:11px")
         g.addWidget(self.falla_info, 2, 0, 1, 3)
         bv.addWidget(self.falla_ctrl)
-        self.oculta_lbl = QLabel("🔒 Falla oculta (puede ser ninguna). Pulsa «Mostrar falla» para verla.")
+        self.oculta_lbl = QLabel("La falla es secreta (puede ser ninguna). Pulsa «Mostrar falla» para verla.")
         self.oculta_lbl.setWordWrap(True); self.oculta_lbl.setStyleSheet("color:#9fd4f5;font-size:12px")
         bv.addWidget(self.oculta_lbl)
         fila = QHBoxLayout()
-        self.chk_oculta = QCheckBox("Ocultar la falla al alumno")
+        self.chk_oculta = QCheckBox("🔒 Falla secreta")
         self.chk_oculta.setToolTip("El alumno no ve qué falla está activa: debe medir y diagnosticar.")
-        azar = QPushButton("🎲 Falla al azar"); azar.setToolTip("Elige una falla (o ninguna) e intensidad al azar y la oculta")
+        azar = QPushButton("🎲 Falla al azar"); azar.setToolTip("Elige una falla (o ninguna) e intensidad al azar y la deja secreta")
         fila.addWidget(self.chk_oculta); fila.addStretch(); fila.addWidget(azar)
         bv.addLayout(fila)
         v.addWidget(box)

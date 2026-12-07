@@ -45,9 +45,9 @@ Para probar el ejecutable en tu PC: `crear_exe_windows.bat` (con Inno Setup 6 in
   Ocho fallas con **intensidad** del 10 al 100 %:
   falta de carga, exceso de carga, condensador sucio, filtro del evaporador sucio, EEV trabada casi
   cerrada, ventilador exterior lento, compresor ineficiente y obstrucción en la línea de líquido.
-  - **Ocultar la falla al alumno**: el alumno no ve la falla (desaparecen el aviso del encabezado y las notas
+  - **🔒 Falla secreta**: el alumno no ve la falla (desaparecen el aviso del encabezado y las notas
     de las fichas); elige su diagnóstico y pulsa **Comprobar**. **Falla al azar** elige falla
-    (o ninguna) e intensidad y la oculta. **Mostrar falla** la revela. *↺ Volver al equipo sano* o *Reiniciar* quitan la falla.
+    (o ninguna) e intensidad y la deja secreta. **Mostrar falla** la revela. *↺ Volver al equipo sano* o *Reiniciar* quitan la falla.
   - El **diagnóstico** compara con **el mismo equipo sano en las mismas condiciones** (como la tabla
     del fabricante): p. ej. *"Baja ↓ 16 psig · SH ↑ 10 K · SC ↓ 3 K · Descarga ↑ 12 K · Capacidad ↓ 15 %"*.
   - Con la falla visible, las fichas del equipo afectado muestran causa y qué se mide.

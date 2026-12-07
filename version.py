@@ -4,7 +4,7 @@ Versión interna del simulador y origen de las actualizaciones.
 La versión NO se muestra en pantalla (regla del proyecto): solo se usa para saber si hay una más nueva.
 Para liberar una versión: subir VERSION aquí, hacer commit y crear la etiqueta  v<VERSION>  (ver README).
 """
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 # Repositorio público donde GitHub Actions publica cada versión (Releases).
 REPO = "rodrigolovaton/minisplit-inverter"

@@ -1,4 +1,4 @@
-# Simulador Mini Split Inverter — Escuela de Refrigeración del Perú (v1.7)
+# Simulador Mini Split Inverter — Escuela de Refrigeración del Perú (v1.7.1)
 
 > En pantalla no se muestra número de versión ni créditos personales: solo la marca ERP.
 
